@@ -9,6 +9,7 @@
 #include <iostream>
 
 static_assert(STALKER_STATE_COUNT == Net::kStalkerStateCount, "a Snapshot carries exactly the FSM's states");
+static_assert(MINI_GAME_FLAPPY_BIRD_ID == 0 && MINI_GAME_RO_SHAM_BOO_ID + 1 == Net::kArtifactTierCount, "a Snapshot carries exactly the artifact's tiers");
 
 namespace Sim {
 
@@ -331,6 +332,15 @@ namespace Sim {
 			p.pitch = player.lookPitch;
 			p.flashlight = player.flashlightOn;
 			p.crouching = player.isCrouching;
+
+			// Clamped, so a tier set by hand in the World Editor can't make the
+			// whole Snapshot unencodable
+			p.hasArtifact = player.artifact.has_value();
+			if (p.hasArtifact)
+			{
+				p.artifactTier = std::clamp(player.artifactUnlocked, 0, Net::kArtifactTierCount - 1);
+				p.artifactMode = std::clamp(player.artifactMode, -1, p.artifactTier);
+			}
 		});
 
 		scene->gameMap.ForEachStalker([&](Stalker& stalker) {
@@ -352,6 +362,14 @@ namespace Sim {
 			const StationEntry& entry = scene->stations.At(i);
 			snapshot.stations[static_cast<std::size_t>(i)].completed = entry.Completed();
 			snapshot.stations[static_cast<std::size_t>(i)].holder = entry.holder;
+		}
+
+		// An Unlock pickup leaves the world when it is taken, and a Full wipe
+		// restores it under the same id
+		snapshot.pickupCount = std::min(static_cast<int>(scene->unlockPickups.size()), Net::kMaxPickups);
+		for (int i = 0; i < snapshot.pickupCount; ++i)
+		{
+			snapshot.pickupTaken[static_cast<std::size_t>(i)] = scene->gameMap.FindInteractable(scene->unlockPickups[static_cast<std::size_t>(i)]) == nullptr;
 		}
 
 		for (const Peer& peer : peers)

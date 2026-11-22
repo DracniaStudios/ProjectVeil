@@ -172,6 +172,11 @@ static void TestRoundTrips()
 	snapshot.stationCount = 10;
 	snapshot.stations[4] = { true, -1 };
 	snapshot.stations[5] = { false, 3 };
+	snapshot.players[1].hasArtifact = true;
+	snapshot.players[1].artifactTier = 3;
+	snapshot.players[1].artifactMode = -1;
+	snapshot.pickupCount = 3;
+	snapshot.pickupTaken[1] = true;
 	const bool snapOk = RoundTrip(snapshot, out);
 	Check(snapOk, "Snapshot");
 	if (snapOk)
@@ -181,7 +186,15 @@ static void TestRoundTrips()
 		Check(s.players[1].slot == 3 && s.players[1].x == -4.0f && s.players[1].crouching && s.players[0].flashlight, "its players survive");
 		Check(s.hasStalker && s.stalker.state == 2 && s.stalker.gait == StalkerGait::Sprint && s.stalker.yaw == 3.1f, "its stalker survives");
 		Check(s.stations[4].completed && s.stations[4].holder == -1 && s.stations[5].holder == 3 && !s.stations[0].completed, "its stations survive, in table order");
+		Check(!s.players[0].hasArtifact && s.players[1].hasArtifact && s.players[1].artifactTier == 3 && s.players[1].artifactMode == -1, "its artifacts survive");
+		Check(s.pickupCount == 3 && !s.pickupTaken[0] && s.pickupTaken[1] && !s.pickupTaken[2], "its taken pickups survive, in list order");
 	}
+
+	// An artifact tier no MiniGame has is refused before it is sent
+	SnapshotMsg badTier = snapshot;
+	badTier.players[1].artifactTier = kArtifactTierCount;
+	Encoder badEncoder;
+	Check(badEncoder.Encode(badTier, StationLimits()).empty(), "a Snapshot with an artifact tier out of range is refused");
 
 	Check(RoundTrip(StationRequestMsg{ StationAction::Complete, 9 }, out) && std::get<StationRequestMsg>(out).action == StationAction::Complete && std::get<StationRequestMsg>(out).stationIndex == 9, "StationRequest");
 	Check(RoundTrip(StationEventMsg{ Sim::StationEventKind::Denied, 0, 15 }, out) && std::get<StationEventMsg>(out).kind == Sim::StationEventKind::Denied && std::get<StationEventMsg>(out).slot == 15, "StationEvent");
@@ -301,13 +314,14 @@ static void TestVersions()
 
 	auto hello = Bytes(encoder.Encode(HelloMsg{ 42, "x" }, limits));
 	Header header;
-	Check(PeekHeader(hello, header) && header.type == MsgType::Hello && header.version == kProtocolVersion, "the header reads back as Hello, v1");
+	Check(PeekHeader(hello, header) && header.type == MsgType::Hello && header.version == kProtocolVersion, "the header reads back as Hello, at this version");
 
-	// The same Hello from a version 2 client: bits 8..23 carry the version
-	hello[1] = std::byte{ 2 };
-	hello[2] = std::byte{ 0 };
-	Check(PeekHeader(hello, header) && header.version == 2, "a v2 header is still read");
-	Check(decoder.Decode(hello, limits, out, &header) == DecodeError::VersionMismatch && header.type == MsgType::Hello, "a v2 Hello is refused as VersionMismatch, and the server knows it was a Hello");
+	// The same Hello from a client one version ahead: bits 8..23 carry the version
+	constexpr std::uint16_t kNext = kProtocolVersion + 1;
+	hello[1] = std::byte{ static_cast<unsigned char>(kNext & 0xFF) };
+	hello[2] = std::byte{ static_cast<unsigned char>(kNext >> 8) };
+	Check(PeekHeader(hello, header) && header.version == kNext, "the next version's header is still read");
+	Check(decoder.Decode(hello, limits, out, &header) == DecodeError::VersionMismatch && header.type == MsgType::Hello, "the next version's Hello is refused as VersionMismatch, and the server knows it was a Hello");
 
 	// A Reject from another version is still read: its layout is frozen
 	auto reject = Bytes(encoder.Encode(RejectMsg{ RejectReason::VersionMismatch }, limits));

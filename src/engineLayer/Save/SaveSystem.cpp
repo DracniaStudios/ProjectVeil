@@ -274,6 +274,7 @@ namespace SaveSystem
 				continue;
 			}
 
+			interactable.isInteractable = true;
 			// Interactables live only in GameMap's interactables, not in gameObjects —
 			// pushing the loaded copy into gameObjects here sliced it to a plain
 			// GameObject and duplicated the entity under the same ID.

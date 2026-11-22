@@ -46,6 +46,18 @@ struct Player : Entity
 	int artifactMode = 0;
 	int artifactUnlocked = -1;
 
+	// Carries the artifact at this tier (its model is that tier's), making it if
+	// the player has none. The server calls it from an Unlock pickup; a joined
+	// client calls it with the tier the server's Snapshot says.
+	void HoldArtifact(int tier);
+
+	// No artifact, no tier, mode back to 0: a Full wipe, or a Snapshot saying so
+	void DropArtifact();
+
+	// Holds the carried artifact in front of the eye and to the left, and runs
+	// its body for `deltaTime`. Nothing without an artifact.
+	void UpdateArtifact(SceneManagement::Scene& scene, float deltaTime);
+
 	// Status
 	int baseJumpPower = 20;
 	float currentJumpPower = 20;

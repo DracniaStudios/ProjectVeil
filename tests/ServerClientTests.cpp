@@ -42,6 +42,7 @@
 #include <string>
 #include <vector>
 #include <Client/GamePresentation.h>
+#include <AssetManager.h>
 #include "TestWindow.h"
 
 static int g_failures = 0;
@@ -290,14 +291,15 @@ static void TestHandshakeRejects()
 	Check(wrong.State() == Client::ConnectionState::Rejected && wrong.RejectedFor() == Net::RejectReason::WorldMismatch, "a different World save is refused: WorldMismatch");
 	Check(server.WelcomedCount() == 0, "and takes no Slot");
 
-	// VersionMismatch: a Hello from protocol version 2
+	// VersionMismatch: a Hello from the next protocol version
 	Hub::ClientEnd& oldVersion = hub.NewClient();
 	oldVersion.Connect("x");
 	server.Tick(Sim::kTickDelta);
 	Net::Encoder encoder;
 	auto hello = encoder.Encode(Net::HelloMsg{ scene->contentHash, "Future" }, server.WireLimits());
 	std::vector<std::byte> v2(hello.begin(), hello.end());
-	v2[1] = std::byte{ 2 };
+	v2[1] = std::byte{ static_cast<unsigned char>(Net::kProtocolVersion + 1) };
+	v2[2] = std::byte{ 0 };
 	oldVersion.Send(oldVersion.id, v2, Net::Delivery::Reliable);
 	server.Tick(Sim::kTickDelta);
 	Net::Decoder decoder;
@@ -637,6 +639,322 @@ static void TestOnlineWorldSync()
 	SceneManagement::Scene_delete(scene);
 }
 
+// ---- A joined client on its own copy of the world -------------------------
+
+static InteractableObject* FindInteractableNamed(SceneManagement::Scene& scene, const std::string& name, InteractionType type)
+{
+	InteractableObject* found = nullptr;
+	scene.gameMap.ForEachInteractable([&](InteractableObject& object) {
+		if (found == nullptr && object.interactType == type && object.name == name) { found = &object; }
+	});
+	return found;
+}
+
+// One command with Interact pressed, applied by the server with the Slot's player
+// standing at `at` and looking along (yaw, pitch). Every other client is polled
+// so its inbox doesn't grow.
+static void InteractOverTheWire(Sim::ServerWorld& server, SceneManagement::Scene& serverScene, Client::ClientWorld& client,
+	SceneManagement::Scene& clientScene, Client::ClientWorld& host, Vector3 at, float yaw, float pitch, std::uint32_t& seq)
+{
+	if (Player* player = serverScene.PlayerInSlot(client.Slot()))
+	{
+		player->rigidBody3D.Teleport(at);
+		player->rigidBody3D.SetVelocity(Vector3Zero());
+		player->SetLookAngles(yaw, pitch);
+	}
+	Sim::PlayerCommand press = {};
+	press.sequence = ++seq;
+	press.buttons = Sim::BUTTON_INTERACT;
+	client.SendCommand(press);
+	server.Tick(Sim::kTickDelta);
+	host.Poll(nullptr);
+	client.Poll(&clientScene);
+}
+
+static void TickBoth(Sim::ServerWorld& server, Client::ClientWorld& client, SceneManagement::Scene& clientScene,
+	Client::ClientWorld& host, int ticks, std::uint32_t& seq)
+{
+	for (int i = 0; i < ticks; ++i)
+	{
+		Sim::PlayerCommand idle = {};
+		idle.sequence = ++seq;
+		client.SendCommand(idle);
+		server.Tick(Sim::kTickDelta);
+		host.Poll(nullptr);
+		client.Poll(&clientScene);
+	}
+	client.ApplySnapshots(clientScene, 0.0);
+}
+
+static void TestRemoteClientArtifact()
+{
+	std::printf("A joined client's artifact: taken on the server, held on its own screen, opens its terminals\n");
+
+	// The Host's scene, and the joined client's own copy of the World save
+	SceneManagement::Scene* serverScene = ChunkScene();
+	SceneManagement::Scene* clientScene = ChunkScene();
+
+	Hub hub;
+	Sim::ServerConfig config;
+	config.maxPlayers = 2;
+	Sim::ServerWorld server(hub.server, config);
+	server.AttachScene(serverScene);
+	server.ApplyWorldState();
+
+	// The Host's own client takes Slot 0; it draws the server's scene, so it is
+	// polled with no scene of its own here
+	Hub::ClientEnd& hostEnd = hub.NewClient();
+	Client::ClientWorld host(hostEnd, false);
+	host.Connect("x", serverScene->contentHash, "Host", serverScene->stations.Count());
+	for (int i = 0; i < 4; ++i) { server.Tick(Sim::kTickDelta); host.Poll(nullptr); }
+
+	Hub::ClientEnd& joinEnd = hub.NewClient();
+	Client::ClientWorld client(joinEnd, true);
+	client.Connect("x", clientScene->contentHash, "Joiner", clientScene->stations.Count());
+	for (int i = 0; i < 4; ++i) { server.Tick(Sim::kTickDelta); host.Poll(nullptr); client.Poll(clientScene); }
+	Check(host.Slot() == 0 && client.Slot() == 1, "the Host is Slot 0 and the joined client Slot 1");
+	Client::SetLocalSlot(client.Slot());
+
+	std::uint32_t seq = 0;
+	TickBoth(server, client, *clientScene, host, 4, seq);
+
+	// --- The pickup -------------------------------------------------------
+	InteractableObject* pickup = FindInteractableNamed(*serverScene, "Artifact", INTERACT_UNLOCK);
+	const std::uint64_t pickupId = pickup != nullptr ? pickup->id : 0;
+	Check(pickup != nullptr && clientScene->gameMap.FindInteractable(pickupId) != nullptr, "both copies of chunk_1 have the artifact pickup");
+
+	// Eye level with the pickup at (0, 3, 0), three units back, looking down +Z
+	InteractOverTheWire(server, *serverScene, client, *clientScene, host, Vector3(0, 2, -3), 0.0f, 0.0f, seq);
+	TickBoth(server, client, *clientScene, host, 6, seq);
+
+	const Player* serverPlayer = serverScene->PlayerInSlot(1);
+	Check(serverPlayer != nullptr && serverPlayer->artifact.has_value() && serverPlayer->artifactUnlocked == MINI_GAME_FLAPPY_BIRD_ID,
+		"the server gave Slot 1 the artifact, tier 0");
+	Check(serverScene->gameMap.FindInteractable(pickupId) == nullptr, "and the pickup is gone from the Host's world");
+
+	const Player* clientPlayer = clientScene->PlayerInSlot(1);
+	Check(clientPlayer != nullptr && clientPlayer->artifact.has_value(), "the joined client holds the artifact on its own screen");
+	Check(clientPlayer != nullptr && clientPlayer->artifactUnlocked == MINI_GAME_FLAPPY_BIRD_ID, "at the server's tier");
+	Check(clientScene->gameMap.FindInteractable(pickupId) == nullptr
+		|| !clientScene->gameMap.FindInteractable(pickupId)->isEnabled, "and the pickup is gone from the client's world too");
+
+	// --- A tier-0 terminal ------------------------------------------------
+	InteractableObject* terminal = FindInteractableNamed(*serverScene, "Stalker Door Terminal", INTERACT_MINIGAME);
+	Check(terminal != nullptr && terminal->variation == MINI_GAME_FLAPPY_BIRD_ID && !terminal->isCompleted,
+		"chunk_1 has the Stalker Door Terminal, tier 0 and open");
+	const int index = terminal != nullptr ? serverScene->stations.IndexOf(terminal->id) : -1;
+
+	// Three units in front of it, looking at the middle of its body
+	if (terminal != nullptr)
+	{
+		const BoundingBox box = terminal->rigidBody3D.broadPhaseBox;
+		const Vector3 centre = Vector3Scale(Vector3Add(box.min, box.max), 0.5f);
+		const Vector3 at = Vector3(centre.x, terminal->getPosition().y, box.min.z - 3.0f);
+		const Vector3 eye = Vector3(at.x, at.y + 1.0f, at.z); // half the player's height of 2
+		const Vector3 d = Vector3Subtract(centre, eye);
+		const float yaw = std::atan2(d.x, d.z);
+		const float pitch = std::atan2(d.y, std::sqrt(d.x * d.x + d.z * d.z));
+		InteractOverTheWire(server, *serverScene, client, *clientScene, host, at, yaw, pitch, seq);
+	}
+	TickBoth(server, client, *clientScene, host, 2, seq);
+
+	Check(index >= 0 && serverScene->stations.At(index).holder == 1, "the server grants the terminal to Slot 1");
+	Check(clientScene->miniGameSession.IsRunning() && clientScene->overlays.IsOpen(Overlay::MiniGame), "and its MiniGame opens on the joined client");
+	Check(!serverScene->miniGameSession.IsRunning(), "but not on the Host's screen");
+
+	// --- A catch takes the artifact back, on both screens ------------------
+	clientScene->QuitMiniGame();
+	client.SendStationRequests(*clientScene);
+	serverScene->RaiseCatch(serverScene->PlayerInSlot(1)->id);
+	TickBoth(server, client, *clientScene, host, 6, seq);
+	Check(!serverScene->PlayerInSlot(1)->artifact.has_value(), "the Full wipe takes the artifact back on the server");
+	Check(!clientScene->PlayerInSlot(1)->artifact.has_value() && clientScene->PlayerInSlot(1)->artifactUnlocked == -1, "and on the joined client");
+	Check(clientScene->gameMap.FindInteractable(pickupId) != nullptr && clientScene->gameMap.FindInteractable(pickupId)->isEnabled,
+		"and the pickup is back in the client's world");
+
+	Client::SetLocalSlot(0);
+	SceneManagement::Scene_delete(clientScene);
+	SceneManagement::Scene_delete(serverScene);
+}
+
+// Turns the joined client's view onto `target` the way a player does: from its
+// own eye, with commands, so the server reaches the look through the client's
+// deltas and nothing on the server is set by hand
+static void AimFromTheClient(Sim::ServerWorld& server, Client::ClientWorld& client, SceneManagement::Scene& clientScene,
+	Client::ClientWorld& host, Vector3 target, std::uint32_t& seq)
+{
+	constexpr float kTwoPi = 6.28318530718f;
+	for (int pass = 0; pass < 3; ++pass)
+	{
+		client.ApplySnapshots(clientScene, 0.0);
+		const Player* self = clientScene.PlayerInSlot(client.Slot());
+		if (self == nullptr) { return; }
+		const Vector3 d = Vector3Subtract(target, self->EyePosition());
+		const float yaw = std::atan2(d.x, d.z);
+		const float pitch = std::atan2(d.y, std::sqrt(d.x * d.x + d.z * d.z));
+		float yawDelta = std::fmod(yaw - client.PredictedYaw(), kTwoPi);
+		if (yawDelta > kTwoPi / 2) { yawDelta -= kTwoPi; }
+		if (yawDelta < -kTwoPi / 2) { yawDelta += kTwoPi; }
+
+		Sim::PlayerCommand turn = {};
+		turn.sequence = ++seq;
+		turn.yawDelta = yawDelta;
+		turn.pitchDelta = pitch - client.PredictedPitch();
+		client.SendCommand(turn);
+		for (int i = 0; i < 4; ++i)
+		{
+			if (i > 0) { Sim::PlayerCommand idle = {}; idle.sequence = ++seq; client.SendCommand(idle); }
+			server.Tick(Sim::kTickDelta);
+			host.Poll(nullptr);
+			client.Poll(&clientScene);
+		}
+	}
+	client.ApplySnapshots(clientScene, 0.0);
+}
+
+static void TestRemoteClientAimsAtATerminal()
+{
+	std::printf("A joined client holding the artifact activates a terminal it aims at from its own view\n");
+
+	// The real models, so every station gets the collider the game fits to its model
+	AssetManager::AssetManager::getInstance().loadFolder("models");
+
+	SceneManagement::Scene* serverScene = ChunkScene();
+	SceneManagement::Scene* clientScene = ChunkScene();
+	Hub hub;
+	Sim::ServerConfig config;
+	config.maxPlayers = 2;
+	Sim::ServerWorld server(hub.server, config);
+	server.AttachScene(serverScene);
+	server.ApplyWorldState();
+
+	Hub::ClientEnd& hostEnd = hub.NewClient();
+	Client::ClientWorld host(hostEnd, false);
+	host.Connect("x", serverScene->contentHash, "Host", serverScene->stations.Count());
+	for (int i = 0; i < 4; ++i) { server.Tick(Sim::kTickDelta); host.Poll(nullptr); }
+	Hub::ClientEnd& joinEnd = hub.NewClient();
+	Client::ClientWorld client(joinEnd, true);
+	client.Connect("x", clientScene->contentHash, "Joiner", clientScene->stations.Count());
+	for (int i = 0; i < 4; ++i) { server.Tick(Sim::kTickDelta); host.Poll(nullptr); client.Poll(clientScene); }
+	Client::SetLocalSlot(client.Slot());
+
+	std::uint32_t seq = 0;
+	const auto press = [&]() {
+		Sim::PlayerCommand c = {};
+		c.sequence = ++seq;
+		c.buttons = Sim::BUTTON_INTERACT;
+		client.SendCommand(c);
+		server.Tick(Sim::kTickDelta);
+		host.Poll(nullptr);
+		client.Poll(clientScene);
+	};
+	const auto standAt = [&](Vector3 at) {
+		// Walking there, compressed: the server moves the body, the client sees it
+		Player* p = serverScene->PlayerInSlot(client.Slot());
+		p->rigidBody3D.Teleport(at);
+		p->rigidBody3D.SetVelocity(Vector3Zero());
+		TickBoth(server, client, *clientScene, host, 30, seq);
+	};
+
+	// The pickup, aimed at from the client's view
+	InteractableObject* pickup = FindInteractableNamed(*clientScene, "Artifact", INTERACT_UNLOCK);
+	standAt(Vector3(0, 2, -3));
+	AimFromTheClient(server, client, *clientScene, host, pickup->getPosition(), seq);
+	press();
+	TickBoth(server, client, *clientScene, host, 30, seq);
+	Check(serverScene->PlayerInSlot(1)->artifact.has_value(), "the client took the artifact, aiming from its own view");
+	Check(clientScene->PlayerInSlot(1)->artifact.has_value(), "and holds it on its own screen");
+
+	// Held for a while, walking about
+	TickBoth(server, client, *clientScene, host, 240, seq);
+
+	// The Guard Door Terminal, the one nearest the spawn. chunk_1 once authored it
+	// completed (a play state saved into the level), which left it dead on load.
+	InteractableObject* terminal = FindInteractableNamed(*clientScene, "Guard Door Terminal", INTERACT_MINIGAME);
+	const int index = serverScene->stations.IndexOf(terminal->id);
+	Check(index >= 0 && !serverScene->stations.At(index).Completed(), "chunk_1 authors the Guard Door Terminal open");
+	const InteractableObject* serverTerminal = serverScene->gameMap.FindInteractable(terminal->id);
+	Check(serverTerminal != nullptr && serverTerminal->isInteractable, "so it is interactable once the world loads");
+
+	// Aimed at the middle of its body from three units back
+	const BoundingBox box = terminal->rigidBody3D.broadPhaseBox;
+	const Vector3 centre = Vector3Scale(Vector3Add(box.min, box.max), 0.5f);
+	standAt(Vector3(centre.x, terminal->getPosition().y, box.min.z - 3.0f));
+	AimFromTheClient(server, client, *clientScene, host, centre, seq);
+
+	const Player* onServer = serverScene->PlayerInSlot(1);
+	const Player* onClient = clientScene->PlayerInSlot(1);
+	std::printf("  server eye (%.2f %.2f %.2f) look %.3f %.3f | client eye (%.2f %.2f %.2f) look %.3f %.3f\n",
+		onServer->EyePosition().x, onServer->EyePosition().y, onServer->EyePosition().z, onServer->lookYaw, onServer->lookPitch,
+		onClient->EyePosition().x, onClient->EyePosition().y, onClient->EyePosition().z, client.PredictedYaw(), client.PredictedPitch());
+
+	press();
+	TickBoth(server, client, *clientScene, host, 4, seq);
+	Check(index >= 0 && serverScene->stations.At(index).holder == 1, "the server grants the terminal the client aimed at");
+	Check(clientScene->miniGameSession.IsRunning(), "and its MiniGame opens on the client");
+
+	Client::SetLocalSlot(0);
+	SceneManagement::Scene_delete(clientScene);
+	SceneManagement::Scene_delete(serverScene);
+}
+
+static void TestRemoteLookFollowsTheServer()
+{
+	std::printf("A joined client's look: turns the server never applied don't move its crosshair off the server's ray\n");
+
+	SceneManagement::Scene* serverScene = StationScene();
+	SceneManagement::Scene* clientScene = StationScene();
+	Hub hub;
+	Sim::ServerWorld server(hub.server);
+	server.AttachScene(serverScene);
+	Hub::ClientEnd& end = hub.NewClient();
+	Client::ClientWorld client(end, true);
+	client.Connect("x", clientScene->contentHash, "Turner", clientScene->stations.Count());
+	for (int i = 0; i < 4; ++i) { server.Tick(Sim::kTickDelta); client.Poll(clientScene); }
+
+	const auto serverYaw = [&]() { return serverScene->PlayerInSlot(client.Slot())->lookYaw; };
+	const auto serverPitch = [&]() { return serverScene->PlayerInSlot(client.Slot())->lookPitch; };
+	std::uint32_t seq = 0;
+	const auto send = [&](float yaw, float pitch) {
+		Sim::PlayerCommand turn = {};
+		turn.sequence = ++seq;
+		turn.yawDelta = yaw;
+		turn.pitchDelta = pitch;
+		client.SendCommand(turn);
+	};
+	const auto settle = [&]() {
+		for (int i = 0; i < 6; ++i) { send(0.0f, 0.0f); server.Tick(Sim::kTickDelta); client.Poll(clientScene); }
+	};
+
+	// Turning with nothing lost: the two agree
+	for (int i = 0; i < 20; ++i) { send(0.03f, 0.01f); server.Tick(Sim::kTickDelta); client.Poll(clientScene); }
+	settle();
+	Check(std::fabs(client.PredictedYaw() - serverYaw()) < 1e-4f && std::fabs(client.PredictedPitch() - serverPitch()) < 1e-4f,
+		"with nothing lost, the client's look is the server's");
+
+	// Five commands lost on the way: the next message only carries the last three
+	end.open = false;
+	for (int i = 0; i < 5; ++i) { send(0.1f, 0.0f); server.Tick(Sim::kTickDelta); }
+	end.open = true;
+	settle();
+	Check(std::fabs(client.PredictedYaw() - serverYaw()) < 1e-4f,
+		"after lost commands, the client's look is back on the server's (off by " + std::to_string(client.PredictedYaw() - serverYaw()) + ")");
+
+	// Twelve commands in one server tick (the Host stalled): the queue keeps eight
+	for (int i = 0; i < 12; ++i) { send(0.05f, -0.02f); }
+	server.Tick(Sim::kTickDelta);
+	client.Poll(clientScene);
+	settle();
+	settle();
+	Check(std::fabs(client.PredictedYaw() - serverYaw()) < 1e-4f && std::fabs(client.PredictedPitch() - serverPitch()) < 1e-4f,
+		"after the server's queue dropped commands, the client's look is back on the server's (off by "
+		+ std::to_string(client.PredictedYaw() - serverYaw()) + ")");
+
+	Client::SetLocalSlot(0);
+	SceneManagement::Scene_delete(clientScene);
+	SceneManagement::Scene_delete(serverScene);
+}
+
 int main()
 {
 	OpenTestWindow("veil-server-client-tests", true, true);
@@ -654,6 +972,9 @@ int main()
 	TestDisconnectReleasesAndRequestRate();
 	TestNewEpochEndsTheRound();
 	TestOnlineWorldSync();
+	TestRemoteClientArtifact();
+	TestRemoteLookFollowsTheServer();
+	TestRemoteClientAimsAtATerminal();
 
 	std::printf("\n%d checks, %d failures\n", g_checks, g_failures);
 

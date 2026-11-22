@@ -192,8 +192,13 @@ namespace Client {
 
 			// P-3: refuse to host a World save over the protocol's limits
 			int stationsInMap = 0;
-			sessionScene->gameMap.ForEachInteractable([&](InteractableObject& o) { if (o.interactType == INTERACT_MINIGAME) { ++stationsInMap; } });
+			int pickupsInMap = 0;
+			sessionScene->gameMap.ForEachInteractable([&](InteractableObject& o) {
+				if (o.interactType == INTERACT_MINIGAME) { ++stationsInMap; }
+				if (o.interactType == INTERACT_UNLOCK) { ++pickupsInMap; }
+			});
 			if (stationsInMap > Net::kMaxStations) { Fail("the World save has " + std::to_string(stationsInMap) + " Task stations; the protocol carries " + std::to_string(Net::kMaxStations)); return; }
+			if (pickupsInMap > Net::kMaxPickups) { Fail("the World save has " + std::to_string(pickupsInMap) + " Unlock pickups; the protocol carries " + std::to_string(Net::kMaxPickups)); return; }
 
 			Net::Spacetime::StoreConfig config;
 			config.identityFile = SavesDir() / "dev_identity.json";

@@ -225,12 +225,7 @@ namespace SceneManagement {
 
 		// The artifact is what the Unlock pickups built; the pickups come back with
 		// the world, so it goes
-		if (player->artifact)
-		{
-			player->artifact.reset();
-		}
-		player->artifactUnlocked = -1;
-		player->artifactMode = 0;
+		player->DropArtifact();
 
 		player->onEnable(); // full health and stamina, fresh buffs
 		player->isEnabled = true;
@@ -340,6 +335,19 @@ namespace SceneManagement {
 			std::cerr << "[Scene] The World save has more Task stations than the protocol carries (" << Net::kMaxStations << "); none will work\n";
 		}
 		stations.WriteToMap(gameMap);
+
+		unlockPickups.clear();
+		gameMap.ForEachInteractable([&](const InteractableObject& object) {
+			if (object.interactType == INTERACT_UNLOCK) { unlockPickups.push_back(object.id); }
+		});
+		std::sort(unlockPickups.begin(), unlockPickups.end());
+		if (static_cast<int>(unlockPickups.size()) > Net::kMaxPickups)
+		{
+			std::cerr << "[Scene] The World save has " << unlockPickups.size() << " Unlock pickups; a joined client only sees the first "
+				<< Net::kMaxPickups << " taken\n";
+			unlockPickups.resize(static_cast<std::size_t>(Net::kMaxPickups));
+		}
+
 		contentHash = World::ContentHash(*this);
 	}
 

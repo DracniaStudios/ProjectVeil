@@ -10,6 +10,10 @@
 // Bump kProtocolVersion whenever a message layout changes; a client and server
 // with different versions refuse each other at the handshake (rule R5). The
 // header, Hello's prefix and Reject's layout never change (P-1).
+//
+// v2: a Snapshot also carries each player's artifact (held, tier, mode) and
+// which of the World save's Unlock pickups are taken, so a joined client sees
+// what the server decided instead of its own untouched copy.
 
 #include <sim/GameEvents.h>
 #include <sim/PlayerCommand.h>
@@ -25,7 +29,7 @@
 
 namespace Net {
 
-	inline constexpr std::uint16_t kProtocolVersion = 1;
+	inline constexpr std::uint16_t kProtocolVersion = 2;
 	inline constexpr std::uint16_t kDefaultPort     = 7777;
 	inline constexpr int           kSnapshotRateHz  = 30;
 
@@ -35,6 +39,8 @@ namespace Net {
 	inline constexpr int kMaxNameBytes         = 24;   // printable ASCII (P-9)
 	inline constexpr int kMaxCommandsPerMessage = 3;   // the last three, so one lost packet costs nothing
 	inline constexpr int kStalkerStateCount    = 4;    // the locked FSM (Q32)
+	inline constexpr int kArtifactTierCount    = 6;    // one per MiniGame, 0..5
+	inline constexpr int kMaxPickups           = 32;   // Unlock pickups a Snapshot can mark taken
 
 	enum class MsgType : std::uint8_t {
 		Hello = 1,       // C→S reliable: worldHash, name
@@ -68,6 +74,12 @@ namespace Net {
 		float yaw = 0.0f, pitch = 0.0f;
 		bool  flashlight = false;
 		bool  crouching = false;
+
+		// The artifact, decided by the server's Unlock pickups. Tier and mode are
+		// only sent while it is held.
+		bool  hasArtifact = false;
+		int   artifactTier = 0;  // 0..kArtifactTierCount-1
+		int   artifactMode = 0;  // -1..artifactTier
 	};
 
 	struct SnapshotStalker
@@ -95,6 +107,11 @@ namespace Net {
 		SnapshotStalker stalker = {};
 		int stationCount = 0; // must equal the StationTable's size on both ends
 		std::array<SnapshotStation, kMaxStations> stations = {};
+
+		// The World save's Unlock pickups, in Scene::unlockPickups order: true for
+		// one no longer in the server's world. A receiver applies as many as it has.
+		int pickupCount = 0;
+		std::array<bool, kMaxPickups> pickupTaken = {};
 	};
 
 	struct StationRequestMsg { StationAction action = StationAction::Claim; int stationIndex = 0; };

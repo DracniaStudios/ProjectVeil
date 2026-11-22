@@ -4,7 +4,6 @@
 
 void Player::Interact(SceneManagement::Scene& scene)
 {
-	std::cout << "\n[PLayer.cpp] Interacted with Object\n";
 	// Check buff for increased range
 	int interactRange = defaultInteractRange;
 	if (auto* rangeBuff = getBuff(BUFF_RANGE);
@@ -20,9 +19,14 @@ void Player::Interact(SceneManagement::Scene& scene)
 	InteractableObject* closest = nullptr;
 	float closestDistance = 0.0f;
 
+	// The nearest thing the look crosses that couldn't be used, for the log: a
+	// press that does nothing should say why
+	const InteractableObject* passed = nullptr;
+	float passedDistance = 0.0f;
+
 	scene.gameMap.ForEachInteractable([&](InteractableObject& obj)
 	{
-		if (!obj.isInteractable || !obj.isEnabled) { return; }
+		if (!obj.isEnabled) { return; }
 
 		// The collider, not the box around it, so the crosshair has to actually be
 		// on the object rather than merely within its bounds.
@@ -30,21 +34,34 @@ void Player::Interact(SceneManagement::Scene& scene)
 		Vector3 normal = {};
 
 		if (!obj.rigidBody3D.Raycast(cameraRay, distance, normal)) { return; }
-		if (distance > static_cast<float>(interactRange)) { return; }
+		if (!obj.isInteractable || distance > static_cast<float>(interactRange))
+		{
+			if (passed == nullptr || distance < passedDistance) { passed = &obj; passedDistance = distance; }
+			return;
+		}
 
 		if (closest == nullptr || distance < closestDistance)
 		{
-			std::cout << "\n[PlayerActions.cpp] Interaction Applied to " << obj.name << "\n";
 			closest = &obj;
 			closestDistance = distance;
 		}
 	});
 
+	const Vector3 eye = EyePosition();
+	std::cout << "[Interact] Slot " << Sim::SlotForPlayerId(id) << " at (" << eye.x << ", " << eye.y << ", " << eye.z << ")";
 	if (closest != nullptr)
 	{
+		std::cout << " -> " << closest->name << " (" << closest->id << ") at " << closestDistance << "\n";
 		closest->onInteract(scene, *this);
 		return;
 	}
+	std::cout << ": nothing in reach (" << interactRange << ")";
+	if (passed != nullptr)
+	{
+		std::cout << "; the look crosses " << passed->name << " (" << passed->id << ") at " << passedDistance
+			<< (!passed->isInteractable ? (passed->isCompleted ? ", already completed" : ", not interactable") : ", too far");
+	}
+	std::cout << "\n";
 
 	// Using the Artifact with nothing in reach is a Practice run
 	//if (artifact && artifact->isEnabled) { scene.StartMiniGame(artifactMode); return; }

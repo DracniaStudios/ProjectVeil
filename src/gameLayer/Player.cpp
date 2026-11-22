@@ -81,15 +81,48 @@ void updateArtifact(Player* player, SceneManagement::Scene& scene, const Sim::Pl
 	}
 	*/
 
-	// Artifact, held in front of the eye and to the left
-	const auto camera = player->camera;
-	const auto offset = Vector3Add(camera.forward, player->rigidBody3D.left);//camera->left / 2);
-
-	player->artifact->rigidBody3D.translation = Vector3Add(player->EyePosition(), offset);
-	player->artifact->update(&scene, deltaTime);
+	player->UpdateArtifact(scene, deltaTime);
 }
 
 #pragma endregion
+
+void Player::HoldArtifact(int tier)
+{
+	artifactUnlocked = tier;
+
+	if (!artifact)
+	{
+		artifact.emplace();
+		artifact->name = "Artifact";
+		artifact->isDestructible = false;
+		artifact->rigidBody3D.scale = Vector3One();
+		artifact->rigidBody3D.collider.canCollide = false;
+		artifact->rigidBody3D.SetGravity(0.0f, 0.0f, 0.0f);
+		artifact->rigidBody3D.angularVelocity = Vector3(0.0f, 1.0f, 0.0f);
+		artifact->rigidBody3D.lockAngularVelocity = true;
+		artifact->defaultSound = "Artifact_Load_Up";
+	}
+
+	// The model follows the tier
+	artifact->setModel("RubixCube" + std::to_string(tier));
+}
+
+void Player::DropArtifact()
+{
+	artifact.reset();
+	artifactUnlocked = -1;
+	artifactMode = 0;
+}
+
+void Player::UpdateArtifact(SceneManagement::Scene& scene, float deltaTime)
+{
+	if (!artifact) { return; }
+
+	// In front of the eye and to the left
+	const Vector3 offset = Vector3Add(camera.forward, rigidBody3D.left);
+	artifact->rigidBody3D.translation = Vector3Add(EyePosition(), offset);
+	artifact->update(&scene, deltaTime);
+}
 
 void Player::onEnable()
 {

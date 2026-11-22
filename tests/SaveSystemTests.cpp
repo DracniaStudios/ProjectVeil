@@ -619,7 +619,9 @@ static void TestTheShippedWorldSaveIsAFixedPoint()
 	const std::uint64_t fingerprint = sections.Value();
 	std::printf("  sections fingerprint 0x%016llx\n", static_cast<unsigned long long>(fingerprint));
 #if defined(_MSC_VER) && defined(_M_X64) && defined(_DEBUG)
-	constexpr std::uint64_t kChunk1SectionsFingerprint = 0xb6279fdf7adf9923ull;
+	// Re-recorded 2026-11-22: the Guard Door Terminal (302) no longer authored
+	// completed. The content hash leaves completion out, so it stayed.
+	constexpr std::uint64_t kChunk1SectionsFingerprint = 0x25c0eaf4ec1ab4daull;
 	Check(fingerprint == kChunk1SectionsFingerprint,
 		"the per-object JSON is unchanged (re-record only with a recorded behaviour change)");
 #endif

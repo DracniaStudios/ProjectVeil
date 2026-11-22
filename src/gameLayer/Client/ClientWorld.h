@@ -24,6 +24,7 @@
 #include <deque>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace SceneManagement { struct Scene; }
 
@@ -67,7 +68,10 @@ namespace Client {
 		void ApplySnapshots(SceneManagement::Scene& scene, double now);
 
 		// The local player's look, which a remote client turns at once instead of
-		// waiting a round trip for the server's Snapshot
+		// waiting a round trip for the server's Snapshot. Each Snapshot puts it back
+		// on the server's look, plus the turns of the commands it hasn't applied
+		// yet, so a command the server never applied can't leave the crosshair
+		// pointing somewhere the server's interact ray doesn't.
 		float PredictedYaw() const { return predictedYaw; }
 		float PredictedPitch() const { return predictedPitch; }
 
@@ -127,9 +131,25 @@ namespace Client {
 		bool haveClock = false;
 		double lastApplyNow = 0.0;
 
+		// Remote: the turn of every command sent that the server hasn't acked yet
+		struct LookStep
+		{
+			std::uint32_t sequence = 0;
+			float yawDelta = 0.0f;
+			float pitchDelta = 0.0f;
+		};
+		std::deque<LookStep> unackedLook;
+		static constexpr std::size_t kMaxUnackedLook = 120; // 2 s of commands
+
+		// The server's look plus every unacked turn, clamped as Player::ApplyLook clamps
+		void ReconcileLook(float serverYaw, float serverPitch, std::uint32_t ackSeq);
+
 		float predictedYaw = 0.0f;
 		float predictedPitch = 0.0f;
-		bool lookSeeded = false;
+
+		// Remote: which of the scene's Unlock pickups this client hid because the
+		// server's world no longer has them, by their place in Scene::unlockPickups
+		std::vector<bool> pickupHidden;
 
 		Net::Encoder encoder;
 		Net::Decoder decoder;

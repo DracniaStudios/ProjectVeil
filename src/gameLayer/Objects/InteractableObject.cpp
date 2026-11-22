@@ -50,33 +50,10 @@ bool InteractableObject::IsExitUnlocked(const GameMap& gameMap) const
 void Unlock(SceneManagement::Scene& /*scene*/, InteractableObject* interactable, Player& by)
 {
 	std::cout << "[InteractableObject] Unlocking MiniGame: " << interactable->variation << "\n";
-	auto player = &by;
-	player->artifactUnlocked = std::max(player->artifactUnlocked, interactable->variation);
-	player->artifactUnlocked = Clamp(player->artifactUnlocked, MINI_GAME_FLAPPY_BIRD_ID, MINI_GAME_RO_SHAM_BOO_ID);
-
-	// Check If Player Has Artifact
-	if (!player->artifact) {
-		std::cout << "Create Artifact \n";
-		// Create Artifact
-		player->artifact.emplace();
-		player->artifact->name = "Artifact";
-		player->artifact->isDestructible = false;
-		player->artifact->rigidBody3D.scale = Vector3One();
-		player->artifact->rigidBody3D.collider.canCollide = false;
-		player->artifact->rigidBody3D.SetGravity(0.0f, 0.0f, 0.0f);
-		player->artifact->rigidBody3D.angularVelocity = Vector3(0.0f, 1.0f, 0.0f);
-		player->artifact->rigidBody3D.lockAngularVelocity = true;
-		player->artifact->defaultSound = "Artifact_Load_Up";
-
-		// Set Model Based On Upgrade
-		std::string model = "RubixCube" + std::to_string(player->artifactUnlocked);
-		player->artifact->setModel(model);
-	}
-	else {
-		// Set Model Based On Upgrade
-		std::string model = "RubixCube" + std::to_string(player->artifactUnlocked);
-		player->artifact->setModel(model);
-	}
+	// The tier only goes up, and stays within the MiniGames there are. A joined
+	// client is told its tier by the server's Snapshot (ClientWorld).
+	const int tier = Clamp(std::max(by.artifactUnlocked, interactable->variation), MINI_GAME_FLAPPY_BIRD_ID, MINI_GAME_RO_SHAM_BOO_ID);
+	by.HoldArtifact(tier);
 
 	interactable->isInteractable = false;
 
@@ -90,6 +67,7 @@ InteractableObject::InteractableObject(const InteractionType interact, int value
 	type = OBJECT_INTERACTABLE;
 	interactType = interact; // Type Of Interaction
 	activator = value; // Item
+	isInteractable = true;
 }
 InteractableObject::InteractableObject(const InteractionType interact, int variant, int activate )
 {

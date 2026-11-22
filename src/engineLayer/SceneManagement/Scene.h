@@ -150,8 +150,13 @@ namespace SceneManagement {
 		// The World save's content hash (World::ContentHash), taken as it loads
 		std::uint64_t contentHash = 0;
 
-		// Builds the StationTable and the content hash from the World save just
-		// loaded. Called by SaveSystem::LoadWorld.
+		// The World save's Unlock pickups, sorted by id: the same list on Host and
+		// client, so a Snapshot says which are taken by their place in it. At most
+		// Net::kMaxPickups; a Full wipe brings them back under the same ids.
+		std::vector<std::uint64_t> unlockPickups;
+
+		// Builds the StationTable, the Unlock pickup list and the content hash from
+		// the World save just loaded. Called by SaveSystem::LoadWorld.
 		void OnWorldLoaded();
 
 		// The table index of a station id, or -1. A station the table doesn't know

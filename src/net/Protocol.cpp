@@ -5,7 +5,7 @@
 #include <cmath>
 #include <cstring>
 
-// Protocol v1 on serialize 2.1.3 (MultiplayerSplitPlan.md §5.3, rules P-1 to P-4).
+// Protocol v2 on serialize 2.1.3 (MultiplayerSplitPlan.md §5.3, rules P-1 to P-4).
 //
 //   - Every enum is serialize_int(v, 0, Count-1) (P-4).
 //   - serialize_uint64 is used only for Hello's worldHash (P-4).
@@ -150,6 +150,17 @@ namespace Net {
 				serialize_float(stream, p.pitch);
 				serialize_bool(stream, p.flashlight);
 				serialize_bool(stream, p.crouching);
+				serialize_bool(stream, p.hasArtifact);
+				if (p.hasArtifact)
+				{
+					serialize_int(stream, p.artifactTier, 0, kArtifactTierCount - 1);
+					serialize_int(stream, p.artifactMode, -1, kArtifactTierCount - 1);
+				}
+				else if (Stream::IsReading)
+				{
+					p.artifactTier = 0;
+					p.artifactMode = 0;
+				}
 			}
 
 			serialize_bool(stream, m.hasStalker);
@@ -175,6 +186,12 @@ namespace Net {
 				SnapshotStation& s = m.stations[static_cast<std::size_t>(i)];
 				serialize_bool(stream, s.completed);
 				serialize_int(stream, s.holder, -1, Sim::kMaxPlayers - 1);
+			}
+
+			serialize_int(stream, m.pickupCount, 0, kMaxPickups);
+			for (int i = 0; i < m.pickupCount; ++i)
+			{
+				serialize_bool(stream, m.pickupTaken[static_cast<std::size_t>(i)]);
 			}
 			return true;
 		}
@@ -265,9 +282,12 @@ namespace Net {
 			{
 				SnapshotPlayer& p = m.players[static_cast<std::size_t>(i)];
 				if (!ValidSlot(p.slot)) { return false; }
+				if (p.hasArtifact && (p.artifactTier < 0 || p.artifactTier >= kArtifactTierCount
+					|| p.artifactMode < -1 || p.artifactMode >= kArtifactTierCount)) { return false; }
 				p.x = Finite(p.x, replaced); p.y = Finite(p.y, replaced); p.z = Finite(p.z, replaced);
 				p.yaw = Finite(p.yaw, replaced); p.pitch = Finite(p.pitch, replaced);
 			}
+			if (m.pickupCount < 0 || m.pickupCount > kMaxPickups) { return false; }
 			if (m.hasStalker)
 			{
 				if (m.stalker.state < 0 || m.stalker.state >= kStalkerStateCount) { return false; }
@@ -444,9 +464,14 @@ namespace Net {
 		if (auto* snapshot = std::get_if<SnapshotMsg>(&message))
 		{
 			snapshot->playerCount = Sim::kMaxPlayers;
-			for (int i = 0; i < Sim::kMaxPlayers; ++i) { snapshot->players[static_cast<std::size_t>(i)].slot = i; }
+			for (int i = 0; i < Sim::kMaxPlayers; ++i)
+			{
+				snapshot->players[static_cast<std::size_t>(i)].slot = i;
+				snapshot->players[static_cast<std::size_t>(i)].hasArtifact = true;
+			}
 			snapshot->hasStalker = true;
 			snapshot->stationCount = kMaxStations;
+			snapshot->pickupCount = kMaxPickups;
 		}
 
 		serialize::MeasureStream stream;

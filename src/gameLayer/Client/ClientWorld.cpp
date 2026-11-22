@@ -37,6 +37,28 @@ namespace Client {
 			scene.gameMap.ForEachStalker([&](Stalker& stalker) { found = &stalker; return false; });
 			return found;
 		}
+
+		// One command's turn, the way Player::ApplyLook takes it (rule P-6)
+		constexpr float kHalfTurn = 3.14159265358979323846f;
+		float ClampDelta(float delta) { return std::isfinite(delta) ? std::clamp(delta, -kHalfTurn, kHalfTurn) : 0.0f; }
+		void TurnLook(float& yaw, float& pitch, float yawDelta, float pitchDelta)
+		{
+			yaw = std::remainder(yaw + ClampDelta(yawDelta), 2.0f * kHalfTurn);
+			pitch = std::clamp(pitch + ClampDelta(pitchDelta), -Player::kPitchLimit, Player::kPitchLimit);
+		}
+
+		// The artifact is the server's: held or not, its tier and its mode, as the
+		// newest Snapshot says
+		void ApplyArtifact(Player& player, const Net::SnapshotPlayer& state)
+		{
+			if (!state.hasArtifact)
+			{
+				if (player.artifact || player.artifactUnlocked != -1) { player.DropArtifact(); }
+				return;
+			}
+			if (!player.artifact || player.artifactUnlocked != state.artifactTier) { player.HoldArtifact(state.artifactTier); }
+			player.artifactMode = state.artifactMode;
+		}
 	}
 
 	const char* ConnectionStateName(ConnectionState state)
@@ -81,13 +103,12 @@ namespace Client {
 		}
 
 		// A remote client turns its own view at once; the server reaches the same
-		// angles from the same deltas (clamped the way Player::ApplyLook clamps)
+		// angles from the same deltas, and its Snapshots correct any it never applied
 		if (remote)
 		{
-			constexpr float kHalfTurn = 3.14159265358979323846f;
-			const auto clampDelta = [kHalfTurn](float d) { return std::isfinite(d) ? std::clamp(d, -kHalfTurn, kHalfTurn) : 0.0f; };
-			predictedYaw = std::remainder(predictedYaw + clampDelta(command.yawDelta), 2.0f * kHalfTurn);
-			predictedPitch = std::clamp(predictedPitch + clampDelta(command.pitchDelta), -Player::kPitchLimit, Player::kPitchLimit);
+			TurnLook(predictedYaw, predictedPitch, command.yawDelta, command.pitchDelta);
+			unackedLook.push_back({ command.sequence, command.yawDelta, command.pitchDelta });
+			while (unackedLook.size() > kMaxUnackedLook) { unackedLook.pop_front(); }
 		}
 
 		if (state != ConnectionState::Welcomed) { return; }
@@ -223,10 +244,21 @@ namespace Client {
 		if (first || scene == nullptr) { return; }
 
 		// P-8: a new epoch ends the round at once, even before RoundOver arrives:
-		// the MiniGame closes and nothing asked of the old round is sent
+		// the MiniGame closes and nothing asked of the old round is sent. The wipe
+		// put the look back too; the next Snapshot carries it (ReconcileLook).
 		scene->QuitMiniGame();
 		scene->stationRequests.clear();
-		lookSeeded = false; // the wipe put the look back; take it from the next Snapshot
+	}
+
+	void ClientWorld::ReconcileLook(float serverYaw, float serverPitch, std::uint32_t ackSeq)
+	{
+		// Applied, or skipped for good: the server never applies a sequence at or
+		// below one it has applied (P-6), so its look already says what they did
+		while (!unackedLook.empty() && unackedLook.front().sequence <= ackSeq) { unackedLook.pop_front(); }
+
+		predictedYaw = serverYaw;
+		predictedPitch = serverPitch;
+		for (const LookStep& step : unackedLook) { TurnLook(predictedYaw, predictedPitch, step.yawDelta, step.pitchDelta); }
 	}
 
 	void ClientWorld::OnSnapshot(SceneManagement::Scene* scene, const Net::SnapshotMsg& snapshot)
@@ -272,13 +304,10 @@ namespace Client {
 		snapshots.push_back(received);
 		while (snapshots.size() > 32) { snapshots.pop_front(); }
 
-		if (!lookSeeded)
+		for (int i = 0; i < snapshot.playerCount; ++i)
 		{
-			for (int i = 0; i < snapshot.playerCount; ++i)
-			{
-				const Net::SnapshotPlayer& p = snapshot.players[static_cast<std::size_t>(i)];
-				if (p.slot == slot) { predictedYaw = p.yaw; predictedPitch = p.pitch; lookSeeded = true; }
-			}
+			const Net::SnapshotPlayer& p = snapshot.players[static_cast<std::size_t>(i)];
+			if (p.slot == slot) { ReconcileLook(p.yaw, p.pitch, snapshot.ackSeq); }
 		}
 	}
 
@@ -286,6 +315,9 @@ namespace Client {
 	{
 		if (!remote || snapshots.empty()) { return; }
 		if (now <= 0.0) { now = SteadyNow(); }
+
+		// The frame's length, for what moves between Snapshots on its own (the artifact)
+		const float frameDelta = lastApplyNow > 0.0 ? static_cast<float>(std::clamp(now - lastApplyNow, 0.0, static_cast<double>(Sim::kMaxFrameTime))) : 0.0f;
 		lastApplyNow = now;
 
 		const Received& newest = snapshots.back();
@@ -351,6 +383,10 @@ namespace Client {
 				player->SetLookAngles(LerpAngle(a->yaw, b->yaw, t), Lerp(a->pitch, b->pitch, t));
 			}
 			player->camera.position = player->EyePosition();
+
+			// Held where the server holds it, once the look is placed
+			ApplyArtifact(*player, latest);
+			player->UpdateArtifact(scene, frameDelta);
 		}
 
 		// The stalker
@@ -386,5 +422,29 @@ namespace Client {
 			}
 		}
 		if (changed) { scene.stations.WriteToMap(scene.gameMap); }
+
+		// Unlock pickups: hidden while the server's world no longer has one, shown
+		// again when a Full wipe brings it back. Only ones this client hid are
+		// shown again, so nothing else that disables a pickup is undone.
+		if (pickupHidden.size() != scene.unlockPickups.size()) { pickupHidden.assign(scene.unlockPickups.size(), false); }
+		const int pickups = std::min(newest.snapshot.pickupCount, static_cast<int>(scene.unlockPickups.size()));
+		for (int i = 0; i < pickups; ++i)
+		{
+			InteractableObject* pickup = scene.gameMap.FindInteractable(scene.unlockPickups[static_cast<std::size_t>(i)]);
+			if (pickup == nullptr) { continue; }
+			const bool taken = newest.snapshot.pickupTaken[static_cast<std::size_t>(i)];
+			if (taken && !pickupHidden[static_cast<std::size_t>(i)])
+			{
+				pickup->onDisable();
+				pickup->isInteractable = false;
+				pickupHidden[static_cast<std::size_t>(i)] = true;
+			}
+			else if (!taken && pickupHidden[static_cast<std::size_t>(i)])
+			{
+				pickup->onEnable();
+				pickup->isInteractable = true;
+				pickupHidden[static_cast<std::size_t>(i)] = false;
+			}
+		}
 	}
 }
