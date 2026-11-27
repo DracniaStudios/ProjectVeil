@@ -45,6 +45,7 @@ namespace Sim {
 		int commandQueueCap = 8;                  // P-6
 		int stationRequestsPerSecond = 4;         // S-4: a Slot over this is disconnected
 		int snapshotEveryTicks = 2;               // 60 Hz / 30 Hz
+		int itemRequestsPerSecond = 20;           // a Slot's item requests past this in a second are ignored
 	};
 
 	class ServerWorld
@@ -115,6 +116,8 @@ namespace Sim {
 			int messagesThisTick = 0;
 			std::uint32_t requestWindowTick = 0;
 			int requestsInWindow = 0;
+			std::uint32_t itemWindowTick = 0;
+			int itemRequestsInWindow = 0;
 			bool closing = false;
 		};
 
@@ -129,6 +132,7 @@ namespace Sim {
 		void OnHello(Peer& peer, const Net::HelloMsg& hello);
 		void OnCommands(Peer& peer, const Net::CommandsMsg& commands);
 		void OnStationRequest(Peer& peer, const Net::StationRequestMsg& request);
+		void OnItemRequest(Peer& peer, const Net::ItemRequestMsg& request);
 
 		void Close(Peer& peer, const std::string& reason);
 		void Reject(Peer& peer, Net::RejectReason reason);
@@ -139,6 +143,7 @@ namespace Sim {
 		std::array<PlayerCommand, kMaxPlayers> TakeCommands();
 		void SendEvents();
 		void SendSnapshots();
+		void SendItemState();
 		void ReleaseStationsHeldBy(int slot, bool notify);
 
 		Net::INetTransport& transport;
@@ -153,6 +158,11 @@ namespace Sim {
 		std::vector<Peer> peers;
 		std::uint32_t serverTick = 0;
 		std::string lastCloseReason;
+
+		// The last ItemState sent, so it goes out again only when it changes or
+		// Net::kItemStateEveryTicks have passed
+		std::vector<std::byte> lastItemState;
+		std::uint32_t lastItemStateTick = 0;
 
 		Net::Encoder encoder;
 		Net::Decoder decoder;

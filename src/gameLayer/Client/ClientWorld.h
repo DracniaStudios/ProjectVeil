@@ -59,6 +59,12 @@ namespace Client {
 		// Sends what the scene's MiniGame screen asked of the stations
 		void SendStationRequests(SceneManagement::Scene& scene);
 
+		// Sends what the scene's Inventory, Trade and Chest screens asked of items
+		void SendItemRequests(SceneManagement::Scene& scene);
+
+		// ItemStates received (for tests and the dev window)
+		int ItemStatesReceived() const { return itemStatesReceived; }
+
 		// Per tick, after the server's tick: reads everything that arrived. Events
 		// are shown at once (Client::PresentEvent); Snapshots are kept for drawing.
 		void Poll(SceneManagement::Scene* scene);
@@ -147,9 +153,19 @@ namespace Client {
 		float predictedYaw = 0.0f;
 		float predictedPitch = 0.0f;
 
-		// Remote: which of the scene's Unlock pickups this client hid because the
-		// server's world no longer has them, by their place in Scene::unlockPickups
+		// Remote: which of the scene's pickups this client hid because the server's
+		// world no longer has them, by their place in Scene::pickups
 		std::vector<bool> pickupHidden;
+
+		// Remote: the newest ItemState, applied to the scene until every player it
+		// names exists here (ApplyItemState)
+		Net::ItemStateMsg itemState;
+		bool itemStatePending = false;
+		int itemStatesReceived = 0;
+
+		// Remote: writes the newest ItemState into the scene: inventories, Trades,
+		// open Chests, Chest contents, and dropped Items laid or taken away
+		void ApplyItemState(SceneManagement::Scene& scene);
 
 		Net::Encoder encoder;
 		Net::Decoder decoder;

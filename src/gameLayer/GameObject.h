@@ -8,6 +8,7 @@
 #include <helpers.h>
 #include <Physics.h>
 #include <Render/RenderTypes.h> // handles only: the simulation never includes Render.h
+#include <sim/Items.h>
 
 namespace FMOD { namespace Studio { class EventInstance; } }
 namespace SceneManagement { struct Scene; }
@@ -123,11 +124,16 @@ enum InteractionType
 	INTERACT_NONE = 0,
 	INTERACT_MINIGAME,
 	INTERACT_UNLOCK,
+	// An Item lying in the world (CONTEXT.md): variation is its ItemId, activator
+	// how many. Placed in the World Editor, or dropped by a player.
 	INTERACT_ITEM,
 	// The room's way out (MultiplayerSplitPlan.md C-3, Q61): a volume a player
 	// escapes through once it is unlocked. targetId names its lock, a Target a
 	// station opens; with none, it unlocks once every Task station is completed.
-	INTERACT_EXIT
+	INTERACT_EXIT,
+	// A Chest (CONTEXT.md): holds stacks of Items in `items`. Interacting opens
+	// it for that player; the server moves items in and out.
+	INTERACT_CHEST
 };
 
 struct InteractableObject : public GameObject
@@ -144,6 +150,15 @@ public:
 	// A Task station's Target: the object its MiniGame enables or disables when
 	// won. 0 means the station toggles itself. See CONTEXT.md.
 	std::uint64_t targetId = 0;
+
+	// A Chest's contents: authored in the World Editor and kept in the World
+	// save, changed by players during the round, back as authored after a Full
+	// wipe. Empty for anything that isn't a Chest.
+	Sim::Inventory items;
+
+	// An Item's ItemId and count (INTERACT_ITEM), with the count never below 1
+	int ItemId() const { return variation; }
+	int ItemCount() const { return activator > 0 ? activator : 1; }
 
 	// The object this station's MiniGame toggles: its Target, or the station itself
 	// when it has none. nullptr when the Target no longer exists.
@@ -205,6 +220,7 @@ inline const char* interactTypeToString(InteractionType type) {
 		case INTERACT_UNLOCK: return "Unlock";
 		case INTERACT_ITEM: return "Item";
 		case INTERACT_EXIT: return "Exit";
+		case INTERACT_CHEST: return "Chest";
 		default: return "None";
 	}
 }

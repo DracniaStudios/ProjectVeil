@@ -31,6 +31,8 @@
 #include <sim/FixedTick.h>
 #include <sim/ServerWorld.h>
 #include <World/FileWorldStore.h>
+#include <UIEngine.h>
+#include <UI/Overlays.h>
 
 #include <cmath>
 #include <cstdio>
@@ -777,6 +779,194 @@ static void TestRemoteClientArtifact()
 	SceneManagement::Scene_delete(serverScene);
 }
 
+// A floor-less room with one Chest, the same on the Host and the joined client
+static SceneManagement::Scene* ItemScene()
+{
+	SceneManagement::Scene* scene = SceneManagement::Scene_new();
+	scene->SetSpawnPoint(Vector3(0, 1, 0));
+	InteractableObject chest(INTERACT_CHEST, 0, 0);
+	chest.name = "Chest";
+	chest.items.Add(Sim::ITEM_BANDAGE, 3);
+	chest.rigidBody3D.Teleport(Vector3(0, 1, 4));
+	chest.rigidBody3D.isStatic = true;
+	scene->gameMap.SpawnInteractable(chest);
+	scene->OnWorldLoaded();
+	scene->ForEachPlayer([](int, Player& p) { p.rigidBody3D.SetGravity(0, 0, 0); });
+	return scene;
+}
+
+static void TestRemoteClientItems()
+{
+	std::printf("A joined client's Items: inventory, drops, a Chest and a Trade with the Host, all decided by the server\n");
+
+	SceneManagement::Scene* serverScene = ItemScene();
+	SceneManagement::Scene* clientScene = ItemScene();
+	Check(serverScene->contentHash == clientScene->contentHash, "both copies of the room hash the same");
+
+	Hub hub;
+	Sim::ServerConfig config;
+	config.maxPlayers = 2;
+	Sim::ServerWorld server(hub.server, config);
+	server.AttachScene(serverScene);
+	server.ApplyWorldState();
+
+	Hub::ClientEnd& hostEnd = hub.NewClient();
+	Client::ClientWorld host(hostEnd, false);
+	host.Connect("x", serverScene->contentHash, "Host", serverScene->stations.Count());
+	for (int i = 0; i < 4; ++i) { server.Tick(Sim::kTickDelta); host.Poll(nullptr); }
+
+	Hub::ClientEnd& joinEnd = hub.NewClient();
+	Client::ClientWorld client(joinEnd, true);
+	client.Connect("x", clientScene->contentHash, "Joiner", clientScene->stations.Count());
+	for (int i = 0; i < 4; ++i) { server.Tick(Sim::kTickDelta); host.Poll(nullptr); client.Poll(clientScene); }
+	Check(client.Slot() == 1, "the joined client is Slot 1");
+	Client::SetLocalSlot(client.Slot());
+
+	std::uint32_t seq = 0;
+	TickBoth(server, client, *clientScene, host, 4, seq);
+	Player* serverHost = serverScene->PlayerInSlot(0);
+	Player* serverJoiner = serverScene->PlayerInSlot(1);
+	Check(serverJoiner != nullptr && clientScene->PlayerInSlot(1) != nullptr, "Slot 1 has a player on both ends");
+	if (serverJoiner == nullptr || clientScene->PlayerInSlot(1) == nullptr) { Client::SetLocalSlot(0); SceneManagement::Scene_delete(clientScene); SceneManagement::Scene_delete(serverScene); return; }
+	serverJoiner->rigidBody3D.SetGravity(0, 0, 0);
+
+	const auto ask = [&](Sim::ItemAction action, int item = 0, int count = 0, int target = 0) {
+		clientScene->itemRequests.push_back({ action, item, count, target });
+		client.SendItemRequests(*clientScene);
+		TickBoth(server, client, *clientScene, host, 3, seq);
+	};
+
+	// --- The inventory follows the server ------------------------------------
+	serverJoiner->inventory.Add(Sim::ITEM_BATTERY, 7);
+	TickBoth(server, client, *clientScene, host, 3, seq);
+	Check(client.ItemStatesReceived() > 0, "the joined client receives item state");
+	Check(clientScene->PlayerInSlot(1)->inventory.Count(Sim::ITEM_BATTERY) == 7, "and its inventory shows the server's 7 batteries");
+
+	// --- A drop, seen by the client, picked up by the Host -------------------
+	ask(Sim::ItemAction::Drop, Sim::ITEM_BATTERY, 3);
+	Check(serverJoiner->inventory.Count(Sim::ITEM_BATTERY) == 4, "the server took 3 batteries from Slot 1");
+	InteractableObject* serverDrop = nullptr;
+	serverScene->gameMap.ForEachInteractable([&](InteractableObject& o) { if (serverScene->IsDroppedItem(o)) { serverDrop = &o; } });
+	Check(serverDrop != nullptr && serverDrop->ItemCount() == 3, "and laid them in the Host's world");
+	const std::uint64_t dropId = serverDrop != nullptr ? serverDrop->id : 0;
+	const InteractableObject* clientDrop = clientScene->gameMap.FindInteractable(dropId);
+	Check(clientDrop != nullptr && clientScene->IsDroppedItem(*clientDrop) && clientDrop->ItemId() == Sim::ITEM_BATTERY,
+		"the joined client sees them under the same id");
+	Check(clientDrop != nullptr && Vector3Distance(clientDrop->getPosition(), serverDrop->getPosition()) < 0.01f, "in the same place");
+	Check(clientScene->PlayerInSlot(1)->inventory.Count(Sim::ITEM_BATTERY) == 4, "with 4 left in its inventory");
+
+	if (serverDrop != nullptr) { serverScene->PickUpItem(*serverHost, *serverDrop); }
+	TickBoth(server, client, *clientScene, host, 3, seq);
+	Check(serverHost->inventory.Count(Sim::ITEM_BATTERY) == 3, "the Host picks them up");
+	Check(clientScene->gameMap.FindInteractable(dropId) == nullptr, "and they leave the joined client's world");
+
+	// --- A Chest ------------------------------------------------------------
+	Check(serverScene->OpenChest(1, 0), "the server opens the Chest for Slot 1 (its Interact)");
+	TickBoth(server, client, *clientScene, host, 3, seq);
+	Check(clientScene->PlayerInSlot(1)->openChest == 0, "the joined client knows it has the Chest open");
+
+	ask(Sim::ItemAction::ChestTake, Sim::ITEM_BANDAGE, 2);
+	Check(serverJoiner->inventory.Count(Sim::ITEM_BANDAGE) == 2 && serverScene->ChestAt(0)->items.Count(Sim::ITEM_BANDAGE) == 1,
+		"taking 2 bandages moves them on the server");
+	Check(clientScene->PlayerInSlot(1)->inventory.Count(Sim::ITEM_BANDAGE) == 2 && clientScene->ChestAt(0)->items.Count(Sim::ITEM_BANDAGE) == 1,
+		"and the joined client shows both sides moved");
+
+	ask(Sim::ItemAction::ChestPut, Sim::ITEM_BATTERY, 4);
+	Check(serverScene->ChestAt(0)->items.Count(Sim::ITEM_BATTERY) == 4 && clientScene->ChestAt(0)->items.Count(Sim::ITEM_BATTERY) == 4,
+		"putting 4 batteries in shows in the Chest on both ends");
+
+	ask(Sim::ItemAction::ChestClose);
+	Check(serverJoiner->openChest == -1 && clientScene->PlayerInSlot(1)->openChest == -1, "closing it closes it on the server");
+	ask(Sim::ItemAction::ChestTake, Sim::ITEM_BATTERY, 1);
+	Check(serverJoiner->inventory.Count(Sim::ITEM_BATTERY) == 0, "and a closed Chest gives nothing");
+
+	// --- A Trade with the Host ------------------------------------------------
+	serverHost->inventory.Add(Sim::ITEM_COIN, 12);
+	ask(Sim::ItemAction::TradeAsk, 0, 0, 0);
+	Check(serverJoiner->trade.partner == 0 && !serverScene->TradeOpen(1), "Slot 1 asks the Host to trade");
+	serverScene->AskTrade(0, 1);
+	TickBoth(server, client, *clientScene, host, 3, seq);
+	Check(serverScene->TradeOpen(1) && clientScene->TradeOpen(1), "the Host asks back: the Trade is open on both ends");
+
+	ask(Sim::ItemAction::TradeOffer, Sim::ITEM_BANDAGE, 2);
+	serverScene->SetTradeOffer(0, Sim::ITEM_COIN, 12);
+	TickBoth(server, client, *clientScene, host, 3, seq);
+	Check(clientScene->PlayerInSlot(0)->trade.Offered(Sim::ITEM_COIN) == 12, "the joined client sees the Host's offer");
+	Check(clientScene->PlayerInSlot(1)->trade.Offered(Sim::ITEM_BANDAGE) == 2, "and its own");
+
+	serverScene->AcceptTrade(0);
+	TickBoth(server, client, *clientScene, host, 3, seq);
+	Check(clientScene->PlayerInSlot(0)->trade.accepted, "it sees the Host accept");
+	ask(Sim::ItemAction::TradeAccept);
+	Check(serverJoiner->inventory.Count(Sim::ITEM_COIN) == 12 && serverHost->inventory.Count(Sim::ITEM_BANDAGE) == 2, "accepting swaps the offers on the server");
+	Check(clientScene->PlayerInSlot(1)->inventory.Count(Sim::ITEM_COIN) == 12 && !clientScene->PlayerInSlot(1)->inventory.Has(Sim::ITEM_BANDAGE),
+		"and the joined client's inventory shows the coins");
+	Check(clientScene->PlayerInSlot(1)->trade.partner == -1, "and the Trade over");
+
+	// --- The Artifact is an Item over the wire too ---------------------------
+	serverScene->GiveArtifact(*serverJoiner, 2);
+	TickBoth(server, client, *clientScene, host, 3, seq);
+	Check(clientScene->PlayerInSlot(1)->artifact.has_value() && clientScene->PlayerInSlot(1)->artifactUnlocked == 2, "the joined client holds Artifact III");
+	ask(Sim::ItemAction::Drop, Sim::ITEM_ARTIFACT_2, 1);
+	Check(!serverJoiner->artifact.has_value() && !clientScene->PlayerInSlot(1)->artifact.has_value(), "dropping it takes it out of its hands on both ends");
+	int droppedArtifacts = 0;
+	clientScene->gameMap.ForEachInteractable([&](const InteractableObject& o) { if (clientScene->IsDroppedItem(o) && o.ItemId() == Sim::ITEM_ARTIFACT_2) { ++droppedArtifacts; } });
+	Check(droppedArtifacts == 1, "and it lies in the joined client's world");
+
+	// --- The Trade screen lists what can be offered --------------------------
+	// Drawn for the joined client through a stand-in backend: before anyone is
+	// asked, its carried items are there to pick from
+	{
+		struct NullBackend final : UI::Backend
+		{
+			int TextWidth(const std::string& text, int fontSize) const override { return static_cast<int>(text.size()) * fontSize / 2; }
+			void Draw(const std::vector<UI::DrawCommand>&) override {}
+		} backend;
+		UI::UIEngine ui(backend);
+		UI::Input input;
+		input.screenSize = { 1920.0f, 1080.0f };
+
+		clientScene->overlays.Open(Overlay::Inventory);
+		clientScene->overlays.Open(Overlay::Trade);
+		UI::beginFrame(ui, input);
+		UI::drawOverlays(*clientScene);
+		UI::endFrame();
+
+		const auto shows = [&](const std::string& wanted) {
+			for (const UI::WidgetEntry& entry : ui.LastFrame().widgets)
+			{
+				if (const auto* text = std::get_if<UI::Text>(&entry); text != nullptr && text->text == wanted) { return true; }
+				if (const auto* button = std::get_if<UI::Button>(&entry); button != nullptr && button->text == wanted) { return true; }
+			}
+			return false;
+		};
+		Check(shows("Your items") && shows("Coin x12"), "the Trade screen lists the coins carried");
+		Check(shows("+1") && shows("+All"), "with buttons to pick them into the offer");
+		Check(shows("Ask Player 1"), "and a button to ask the Host");
+		clientScene->overlays.CloseAll();
+	}
+
+	// --- Leaving drops what was carried --------------------------------------
+	serverJoiner->inventory.Add(Sim::ITEM_BATTERY, 5);
+	TickBoth(server, client, *clientScene, host, 3, seq);
+	const int droppedBefore = serverScene->DroppedItemCount();
+	joinEnd.Disconnect(client.Connection());
+	for (int i = 0; i < 3; ++i) { server.Tick(Sim::kTickDelta); host.Poll(nullptr); }
+	Check(serverScene->PlayerInSlot(1) == nullptr, "the joined client leaves the Host's world");
+	int leftCoins = 0, leftBatteries = 0;
+	serverScene->gameMap.ForEachInteractable([&](const InteractableObject& o) {
+		if (!serverScene->IsDroppedItem(o)) { return; }
+		if (o.ItemId() == Sim::ITEM_COIN) { leftCoins += o.ItemCount(); }
+		if (o.ItemId() == Sim::ITEM_BATTERY) { leftBatteries += o.ItemCount(); }
+	});
+	Check(serverScene->DroppedItemCount() == droppedBefore + 2, "and drops its two stacks on the Host's floor");
+	Check(leftCoins == 12 && leftBatteries == 5, "the 12 coins and 5 batteries it carried");
+
+	Client::SetLocalSlot(0);
+	SceneManagement::Scene_delete(clientScene);
+	SceneManagement::Scene_delete(serverScene);
+}
+
 // Turns the joined client's view onto `target` the way a player does: from its
 // own eye, with commands, so the server reaches the look through the client's
 // deltas and nothing on the server is set by hand
@@ -973,6 +1163,7 @@ int main()
 	TestNewEpochEndsTheRound();
 	TestOnlineWorldSync();
 	TestRemoteClientArtifact();
+	TestRemoteClientItems();
 	TestRemoteLookFollowsTheServer();
 	TestRemoteClientAimsAtATerminal();
 

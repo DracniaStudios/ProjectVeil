@@ -58,6 +58,36 @@ void WorldEditor::ShowPlayerData(Player* player)
 	ImGui::InputInt("Artifact Unlocked: %d", &player->artifactUnlocked);
 	ImGui::Spacing();
 
+	/// The inventory, and a way to fill it for testing Trades and Chests
+	ImGui::TextColored(ImVec4(0.0f, 1.0f, 1.0f, 1.0f), "Inventory (%d/%d)", player->inventory.StackCount(), player->inventory.Capacity());
+	for (const Sim::ItemStack& stack : player->inventory.Stacks()) { ImGui::BulletText("%s x%d", Sim::ItemName(stack.item), stack.count); }
+	if (player->trade.partner >= 0) { ImGui::Text("Trade with Slot %d%s", player->trade.partner, player->trade.accepted ? " (accepted)" : ""); }
+	if (player->openChest >= 0) { ImGui::Text("Chest %d open", player->openChest); }
+	{
+		static int giveItem = Sim::ITEM_BATTERY;
+		static int giveCount = 1;
+		if (ImGui::BeginCombo("Give Item", Sim::ItemName(giveItem))) {
+			for (int item = 0; item < Sim::ITEM_COUNT; ++item) {
+				if (ImGui::Selectable(Sim::ItemName(item), item == giveItem)) { giveItem = item; }
+			}
+			ImGui::EndCombo();
+		}
+		ImGui::InputInt("Give Count", &giveCount);
+		giveCount = giveCount < 1 ? 1 : giveCount;
+		// The server's player in single-player and on the Host; a joined client's
+		// copy is overwritten by the next item state
+		if (ImGui::Button("Give")) {
+			player->inventory.Add(giveItem, giveCount);
+			player->SyncArtifactFromInventory();
+		}
+		ImGui::SameLine();
+		if (ImGui::Button("Empty Inventory")) {
+			player->inventory.Clear();
+			player->SyncArtifactFromInventory();
+		}
+	}
+	ImGui::Spacing();
+
 	/// Show Player Directional Data and Flags
 	ImGui::TextColored(ImVec4(0.0f, 1.0f, 1.0f, 1.0f), "Flags");
 	ImGui::Checkbox("isEnabled", &player->rigidBody3D.isEnabled);

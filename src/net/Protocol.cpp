@@ -5,7 +5,7 @@
 #include <cmath>
 #include <cstring>
 
-// Protocol v2 on serialize 2.1.3 (MultiplayerSplitPlan.md §5.3, rules P-1 to P-4).
+// Protocol v3 on serialize 2.1.3 (MultiplayerSplitPlan.md §5.3, rules P-1 to P-4).
 //
 //   - Every enum is serialize_int(v, 0, Count-1) (P-4).
 //   - serialize_uint64 is used only for Hello's worldHash (P-4).
@@ -228,6 +228,65 @@ namespace Net {
 			return true;
 		}
 
+		template <typename Stream>
+		bool SerializeBody(Stream& stream, ItemRequestMsg& m, const Limits&)
+		{
+			if (!SerializeEnum(stream, m.action, static_cast<int>(Sim::ItemAction::Count))) { return false; }
+			serialize_int(stream, m.item, 0, Sim::ITEM_COUNT - 1);
+			serialize_int(stream, m.count, 0, Sim::kMaxOfferCount);
+			return SerializeSlot(stream, m.target);
+		}
+
+		template <typename Stream, int N>
+		bool SerializeStacks(Stream& stream, StackList<N>& list, int maxCount)
+		{
+			serialize_int(stream, list.count, 0, N);
+			for (int i = 0; i < list.count; ++i)
+			{
+				Sim::ItemStack& stack = list.stacks[static_cast<std::size_t>(i)];
+				serialize_int(stream, stack.item, 0, Sim::ITEM_COUNT - 1);
+				serialize_int(stream, stack.count, 1, maxCount);
+			}
+			return true;
+		}
+
+		template <typename Stream>
+		bool SerializeBody(Stream& stream, ItemStateMsg& m, const Limits&)
+		{
+			serialize_int(stream, m.playerCount, 0, Sim::kMaxPlayers);
+			for (int i = 0; i < m.playerCount; ++i)
+			{
+				ItemStatePlayer& p = m.players[static_cast<std::size_t>(i)];
+				if (!SerializeSlot(stream, p.slot)) { return false; }
+				if (!SerializeStacks(stream, p.inventory, Sim::kMaxStackSize)) { return false; }
+				serialize_int(stream, p.openChest, -1, kMaxChests - 1);
+				serialize_int(stream, p.tradePartner, -1, Sim::kMaxPlayers - 1);
+				// An offer can stand before any partner is asked; acceptance can't
+				if (p.tradePartner >= 0) { serialize_bool(stream, p.tradeAccepted); }
+				else if (Stream::IsReading) { p.tradeAccepted = false; }
+				if (!SerializeStacks(stream, p.offer, Sim::kMaxOfferCount)) { return false; }
+			}
+
+			serialize_int(stream, m.chestCount, 0, kMaxChests);
+			for (int i = 0; i < m.chestCount; ++i)
+			{
+				if (!SerializeStacks(stream, m.chests[static_cast<std::size_t>(i)], Sim::kMaxStackSize)) { return false; }
+			}
+
+			serialize_int(stream, m.dropCount, 0, kMaxDrops);
+			for (int i = 0; i < m.dropCount; ++i)
+			{
+				ItemStateDrop& d = m.drops[static_cast<std::size_t>(i)];
+				serialize_bits(stream, d.id, 32);
+				serialize_int(stream, d.item, 0, Sim::ITEM_COUNT - 1);
+				serialize_int(stream, d.count, 1, Sim::kMaxStackSize);
+				serialize_float(stream, d.x);
+				serialize_float(stream, d.y);
+				serialize_float(stream, d.z);
+			}
+			return true;
+		}
+
 		// A whole message: header, body, end
 		template <typename Stream>
 		bool SerializeMessage(Stream& stream, Header& header, Message& message, const Limits& limits)
@@ -320,6 +379,50 @@ namespace Net {
 			return m.outcome == Sim::RoundOutcome::Caught || m.outcome == Sim::RoundOutcome::Escaped;
 		}
 
+		bool Check(ItemRequestMsg& m, const Limits&, int&)
+		{
+			return static_cast<int>(m.action) < static_cast<int>(Sim::ItemAction::Count) && Sim::IsValidItem(m.item)
+				&& m.count >= 0 && m.count <= Sim::kMaxOfferCount && ValidSlot(m.target);
+		}
+
+		template <int N>
+		bool ValidStacks(const StackList<N>& list, int maxCount)
+		{
+			if (list.count < 0 || list.count > N) { return false; }
+			for (int i = 0; i < list.count; ++i)
+			{
+				const Sim::ItemStack& stack = list.stacks[static_cast<std::size_t>(i)];
+				if (!Sim::IsValidItem(stack.item) || stack.count < 1 || stack.count > maxCount) { return false; }
+			}
+			return true;
+		}
+
+		bool Check(ItemStateMsg& m, const Limits&, int& replaced)
+		{
+			if (m.playerCount < 0 || m.playerCount > Sim::kMaxPlayers) { return false; }
+			for (int i = 0; i < m.playerCount; ++i)
+			{
+				const ItemStatePlayer& p = m.players[static_cast<std::size_t>(i)];
+				if (!ValidSlot(p.slot) || !ValidStacks(p.inventory, Sim::kMaxStackSize)) { return false; }
+				if (p.openChest < -1 || p.openChest >= kMaxChests) { return false; }
+				if (p.tradePartner < -1 || p.tradePartner >= Sim::kMaxPlayers) { return false; }
+				if (!ValidStacks(p.offer, Sim::kMaxOfferCount)) { return false; }
+			}
+			if (m.chestCount < 0 || m.chestCount > kMaxChests) { return false; }
+			for (int i = 0; i < m.chestCount; ++i)
+			{
+				if (!ValidStacks(m.chests[static_cast<std::size_t>(i)], Sim::kMaxStackSize)) { return false; }
+			}
+			if (m.dropCount < 0 || m.dropCount > kMaxDrops) { return false; }
+			for (int i = 0; i < m.dropCount; ++i)
+			{
+				ItemStateDrop& d = m.drops[static_cast<std::size_t>(i)];
+				if (!Sim::IsValidItem(d.item) || d.count < 1 || d.count > Sim::kMaxStackSize) { return false; }
+				d.x = Finite(d.x, replaced); d.y = Finite(d.y, replaced); d.z = Finite(d.z, replaced);
+			}
+			return true;
+		}
+
 		bool CheckAndClean(Message& message, const Limits& limits, int& replaced)
 		{
 			return std::visit([&](auto& m) { return Check(m, limits, replaced); }, message);
@@ -346,6 +449,8 @@ namespace Net {
 			case MsgType::StationEvent:   return StationEventMsg{};
 			case MsgType::PlayerCaught:   return PlayerCaughtMsg{};
 			case MsgType::RoundOver:      return RoundOverMsg{};
+			case MsgType::ItemRequest:    return ItemRequestMsg{};
+			case MsgType::ItemState:      return ItemStateMsg{};
 			}
 			return HelloMsg{};
 		}
@@ -472,6 +577,26 @@ namespace Net {
 			snapshot->hasStalker = true;
 			snapshot->stationCount = kMaxStations;
 			snapshot->pickupCount = kMaxPickups;
+		}
+		if (auto* items = std::get_if<ItemStateMsg>(&message))
+		{
+			// Every list full, every Trade open, every count at its widest
+			const auto fill = [](auto& list, int count) {
+				list.count = static_cast<int>(list.stacks.size());
+				for (Sim::ItemStack& stack : list.stacks) { stack = { Sim::ITEM_COUNT - 1, count }; }
+			};
+			items->playerCount = Sim::kMaxPlayers;
+			for (int i = 0; i < Sim::kMaxPlayers; ++i)
+			{
+				ItemStatePlayer& p = items->players[static_cast<std::size_t>(i)];
+				p.slot = i;
+				p.tradePartner = 0;
+				fill(p.inventory, Sim::kMaxStackSize);
+				fill(p.offer, Sim::kMaxOfferCount);
+			}
+			items->chestCount = kMaxChests;
+			for (auto& chest : items->chests) { fill(chest, Sim::kMaxStackSize); }
+			items->dropCount = kMaxDrops;
 		}
 
 		serialize::MeasureStream stream;

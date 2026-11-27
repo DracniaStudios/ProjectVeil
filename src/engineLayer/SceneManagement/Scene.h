@@ -19,6 +19,7 @@
 #include <sim/Rules.h>
 #include <sim/GameEvents.h>
 #include <sim/StationTable.h>
+#include <sim/Items.h>
 
 #include <array>
 #include <cstdint>
@@ -137,6 +138,11 @@ namespace SceneManagement {
 		// only applies the local player's switch when it changes. Client state.
 		bool drawnFlashlight = false;
 
+		// The local player's open Chest the Chest overlay last followed, so the
+		// overlay opens when the server opens a Chest and closes when it closes
+		// one, and a Chest closed by hand doesn't open again. Client state.
+		int shownChest = -1;
+
 		// Seconds the Jumpscare stays up (Client::UpdatePresentation). Client state.
 		float jumpscareSeconds = 0.0f;
 
@@ -150,13 +156,17 @@ namespace SceneManagement {
 		// The World save's content hash (World::ContentHash), taken as it loads
 		std::uint64_t contentHash = 0;
 
-		// The World save's Unlock pickups, sorted by id: the same list on Host and
-		// client, so a Snapshot says which are taken by their place in it. At most
-		// Net::kMaxPickups; a Full wipe brings them back under the same ids.
-		std::vector<std::uint64_t> unlockPickups;
+		// The World save's pickups, Unlock and Item, sorted by id: the same list on
+		// Host and client, so a Snapshot says which are taken by their place in it.
+		// At most Net::kMaxPickups; a Full wipe brings them back under the same ids.
+		std::vector<std::uint64_t> pickups;
 
-		// Builds the StationTable, the Unlock pickup list and the content hash from
-		// the World save just loaded. Called by SaveSystem::LoadWorld.
+		// The World save's Chests, sorted by id: the same list on Host and client,
+		// so item state names a Chest by its place in it. At most Net::kMaxChests.
+		std::vector<std::uint64_t> chests;
+
+		// Builds the StationTable, the pickup and Chest lists and the content hash
+		// from the World save just loaded. Called by SaveSystem::LoadWorld.
 		void OnWorldLoaded();
 
 		// The table index of a station id, or -1. A station the table doesn't know
@@ -182,6 +192,91 @@ namespace SceneManagement {
 
 		// Frees whatever a Slot holds: on disconnect, catch or wipe (S-4)
 		void ReleaseStationsHeldBy(int slot, bool report);
+
+		/** Items: the server's half (SceneItems.cpp; CONTEXT.md Item, Inventory, Chest, Trade) **/
+		// How close a player must stand to an open Chest to use it
+		static constexpr float kChestReach = 6.0f;
+
+		// Puts the Artifact of this tier, or of the player's own tier if higher,
+		// in the inventory, taking out any lower one. False, with nothing changed,
+		// when the inventory has no room for it.
+		bool GiveArtifact(Player& player, int tier);
+
+		// Takes as much of an Item lying in the world as the inventory has room
+		// for. All of it, and the Item leaves the world at the end of the frame.
+		// Returns how many were taken.
+		int PickUpItem(Player& player, InteractableObject& item);
+
+		// Takes `count` of an item out of a Slot's inventory and lays it in the
+		// world in front of the player, where anyone can pick it up. nullptr, with
+		// nothing changed, if the Slot doesn't have that many, `count` is more than
+		// one stack, or the world already holds Net::kMaxDrops dropped Items.
+		// Returns the Item laid.
+		InteractableObject* DropItem(int slot, int item, int count);
+
+		// Lays every stack a Slot carries on the floor around its player and empties
+		// the inventory, for a player leaving the server. Returns the stacks laid;
+		// any past Net::kMaxDrops are lost.
+		int DropEverything(int slot);
+
+		// Dropped Items lying in the world right now
+		int DroppedItemCount() const;
+
+		// A dropped Item as it lies at `at`: its model, colour and size. The server
+		// spawns it; a joined client restores it under the server's id.
+		static InteractableObject MakeDroppedItem(int item, int count, Vector3 at);
+
+		// An Item lying in the world that a player dropped, not one the World save
+		// placed. Remote clients are told about these by the item state.
+		bool IsDroppedItem(const InteractableObject& object) const;
+
+		// A Chest's place in `chests`, or -1. A Chest the list doesn't know yet
+		// (placed in the World Editor) rebuilds it.
+		int ChestIndexOf(std::uint64_t chestId);
+		InteractableObject* ChestAt(int index);
+
+		// A Slot opens a Chest: refused when it doesn't exist or is out of reach
+		bool OpenChest(int slot, int index);
+		void CloseChest(int slot);
+
+		// Moves `count` of an item between a Slot's inventory and the Chest it has
+		// open, as much of it as fits. Returns how many moved.
+		int PutInChest(int slot, int item, int count);
+		int TakeFromChest(int slot, int item, int count);
+
+		// A Slot asks another to trade. Once each has asked the other the Trade is
+		// open. Refused while either is in another Trade. The offer the Slot has
+		// made so far stands.
+		bool AskTrade(int slot, int partner);
+
+		// A Slot's side now offers `count` of an item (0 takes it back), clamped to
+		// what the inventory holds. Allowed before asking anyone and while an ask
+		// waits, so an offer can be ready when the Trade opens. In an open Trade it
+		// takes back both acceptances.
+		bool SetTradeOffer(int slot, int item, int count);
+
+		// A Slot accepts the Trade as it stands. When both have, the offers swap
+		// on the spot, or, if either side lacks the items or the room, both
+		// acceptances are taken back. Returns true once the swap happened.
+		bool AcceptTrade(int slot);
+
+		// Ends a Slot's Trade, or its unanswered ask, for both sides. Offers stay,
+		// for the next ask; only a completed swap or a Full wipe empties them.
+		void CancelTrade(int slot);
+
+		// Whether a Slot's Trade is open: it and its partner asked each other
+		bool TradeOpen(int slot) const;
+
+		// What a connection asked of items, from that connection's Slot
+		void HandleItemRequest(int slot, const Sim::ItemRequest& request);
+
+		// Per tick: closes Chests players walked away from, and Trades whose
+		// partner left
+		void UpdateItemReach();
+
+		// What this client asks of items, for its connection to send
+		std::vector<Sim::ItemRequest> itemRequests;
+		std::vector<Sim::ItemRequest> TakeItemRequests() { std::vector<Sim::ItemRequest> taken; taken.swap(itemRequests); return taken; }
 
 		/** MiniGames: the client's half **/
 		// Starts the MiniGame screen for a Task station the server granted, or a
@@ -271,9 +366,14 @@ namespace SceneManagement {
 		void FullWipe();
 
 		// One player back to how it spawned: at its spawn point, full health, no
-		// buffs, no artifact, looking down +Z
+		// buffs, an empty inventory, no Trade, looking down +Z
 		void ResetPlayerToSpawn(int slot);
 	private:
+		// Spawns a dropped Item on the floor a step from the player along
+		// `direction`, unless the world already holds Net::kMaxDrops of them. The
+		// inventory is the caller's to change.
+		InteractableObject* LayItem(const Player& player, int item, int count, Vector3 direction);
+
 		// A won MiniGame: a station's asks the server to Complete it
 		void FinishWonMiniGame(const MiniGameResult& won);
 

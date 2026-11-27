@@ -40,6 +40,7 @@ namespace InputSystem {
 		// Menu Actions
 		ACTION_UI_BACK, // Backs out of the overlay on top
 		ACTION_UI_PAUSE,
+		ACTION_UI_INVENTORY, // Opens and closes the Inventory
 
 		MAX_ACTION
 	};

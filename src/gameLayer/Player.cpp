@@ -3,6 +3,7 @@
 #include <raymath.h>
 #include <Scene.h>
 
+#include <algorithm>
 #include <cmath>
 
 // !!! Warning: Emit Functions Counts on Player Translation and Move Direction instead of Velocity !!!
@@ -107,11 +108,28 @@ void Player::HoldArtifact(int tier)
 	artifact->setModel("RubixCube" + std::to_string(tier));
 }
 
-void Player::DropArtifact()
+void Player::ClearArtifact()
 {
 	artifact.reset();
 	artifactUnlocked = -1;
 	artifactMode = 0;
+}
+
+void Player::SyncArtifactFromInventory()
+{
+	int tier = -1;
+	for (int t = Sim::kArtifactTiers - 1; t >= 0; --t)
+	{
+		if (inventory.Has(Sim::ArtifactItemForTier(t))) { tier = t; break; }
+	}
+
+	if (tier < 0)
+	{
+		if (artifact || artifactUnlocked != -1) { ClearArtifact(); }
+		return;
+	}
+	if (!artifact || artifactUnlocked != tier) { HoldArtifact(tier); }
+	artifactMode = std::clamp(artifactMode, -1, tier);
 }
 
 void Player::UpdateArtifact(SceneManagement::Scene& scene, float deltaTime)

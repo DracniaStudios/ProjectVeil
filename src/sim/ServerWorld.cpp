@@ -79,6 +79,7 @@ namespace Sim {
 			SceneManagement::Scene_tick(*scene, deltaTime, std::span<const PlayerCommand>(commands.data(), commands.size()), simulationFrozen);
 			SendEvents();
 			if (serverTick % static_cast<std::uint32_t>(config.snapshotEveryTicks) == 0) { SendSnapshots(); }
+			SendItemState();
 		}
 
 		// Forget connections closed this tick
@@ -140,10 +141,10 @@ namespace Sim {
 
 		if (peer->welcomed && scene != nullptr)
 		{
-			// Whatever it held is free again (S-4); its player leaves with it. Slot 0
-			// is the scene's own player and stays.
+			// Whatever it held is free again (S-4); its player drops what it carries
+			// and leaves. Slot 0 is the scene's own player and stays, items and all.
 			scene->ReleaseStationsHeldBy(peer->slot, true);
-			if (peer->slot != 0) { scene->RemovePlayer(peer->slot); }
+			if (peer->slot != 0) { scene->DropEverything(peer->slot); scene->RemovePlayer(peer->slot); }
 		}
 		peer->closing = true;
 	}
@@ -176,6 +177,7 @@ namespace Sim {
 
 		if (const auto* commands = std::get_if<Net::CommandsMsg>(&message)) { OnCommands(peer, *commands); }
 		else if (const auto* request = std::get_if<Net::StationRequestMsg>(&message)) { OnStationRequest(peer, *request); }
+		else if (const auto* item = std::get_if<Net::ItemRequestMsg>(&message)) { OnItemRequest(peer, *item); }
 		// Anything else a client has no business sending: ignored
 	}
 
@@ -237,6 +239,28 @@ namespace Sim {
 		case StationAction::Complete: scene->CompleteStation(request.stationIndex, peer.slot); break;
 		default: break;
 		}
+	}
+
+	void ServerWorld::OnItemRequest(Peer& peer, const Net::ItemRequestMsg& request)
+	{
+		// A burst of clicks past the limit is dropped, not punished: the client
+		// sees the server's inventory either way
+		const std::uint32_t window = static_cast<std::uint32_t>(kTickRate);
+		if (serverTick - peer.itemWindowTick >= window)
+		{
+			peer.itemWindowTick = serverTick;
+			peer.itemRequestsInWindow = 0;
+		}
+		if (++peer.itemRequestsInWindow > config.itemRequestsPerSecond) { return; }
+		if (scene == nullptr) { return; }
+
+		// The Slot is the connection's, never the message's (P-5)
+		Sim::ItemRequest item;
+		item.action = request.action;
+		item.item = request.item;
+		item.count = request.count;
+		item.target = request.target;
+		scene->HandleItemRequest(peer.slot, item);
 	}
 
 	void ServerWorld::CloseTimedOutHellos()
@@ -364,12 +388,12 @@ namespace Sim {
 			snapshot.stations[static_cast<std::size_t>(i)].holder = entry.holder;
 		}
 
-		// An Unlock pickup leaves the world when it is taken, and a Full wipe
-		// restores it under the same id
-		snapshot.pickupCount = std::min(static_cast<int>(scene->unlockPickups.size()), Net::kMaxPickups);
+		// A pickup leaves the world when it is taken, and a Full wipe restores it
+		// under the same id
+		snapshot.pickupCount = std::min(static_cast<int>(scene->pickups.size()), Net::kMaxPickups);
 		for (int i = 0; i < snapshot.pickupCount; ++i)
 		{
-			snapshot.pickupTaken[static_cast<std::size_t>(i)] = scene->gameMap.FindInteractable(scene->unlockPickups[static_cast<std::size_t>(i)]) == nullptr;
+			snapshot.pickupTaken[static_cast<std::size_t>(i)] = scene->gameMap.FindInteractable(scene->pickups[static_cast<std::size_t>(i)]) == nullptr;
 		}
 
 		for (const Peer& peer : peers)
@@ -379,6 +403,61 @@ namespace Sim {
 			const std::span<const std::byte> bytes = encoder.Encode(snapshot, limits);
 			if (encoder.FloatsReplaced() > 0) { std::cerr << "[Server] " << encoder.FloatsReplaced() << " non-finite float(s) in a Snapshot replaced with 0\n"; }
 			if (!bytes.empty()) { transport.Send(peer.connection, bytes, Net::Delivery::Unreliable); }
+		}
+	}
+
+	void ServerWorld::SendItemState()
+	{
+		const auto toList = [](const std::vector<ItemStack>& from, auto& list) {
+			list.count = std::min(static_cast<int>(from.size()), static_cast<int>(list.stacks.size()));
+			for (int i = 0; i < list.count; ++i) { list.stacks[static_cast<std::size_t>(i)] = from[static_cast<std::size_t>(i)]; }
+		};
+
+		Net::ItemStateMsg state;
+		scene->ForEachPlayer([&](int slot, Player& player) {
+			if (state.playerCount >= kMaxPlayers) { return; }
+			Net::ItemStatePlayer& p = state.players[static_cast<std::size_t>(state.playerCount++)];
+			p.slot = slot;
+			toList(player.inventory.Stacks(), p.inventory);
+			p.openChest = player.openChest < Net::kMaxChests ? player.openChest : -1;
+			p.tradePartner = player.trade.partner;
+			p.tradeAccepted = player.trade.accepted;
+			toList(player.trade.offer, p.offer);
+		});
+
+		state.chestCount = std::min(static_cast<int>(scene->chests.size()), Net::kMaxChests);
+		for (int i = 0; i < state.chestCount; ++i)
+		{
+			if (const InteractableObject* chest = scene->ChestAt(i)) { toList(chest->items.Stacks(), state.chests[static_cast<std::size_t>(i)]); }
+		}
+
+		scene->gameMap.ForEachInteractable([&](const InteractableObject& object) {
+			if (state.dropCount >= Net::kMaxDrops || object.pendingDestroy || !scene->IsDroppedItem(object) || !IsValidItem(object.ItemId())) { return; }
+			Net::ItemStateDrop& d = state.drops[static_cast<std::size_t>(state.dropCount++)];
+			const Vector3 at = object.getPosition();
+			d.id = static_cast<std::uint32_t>(object.id);
+			d.item = object.ItemId();
+			d.count = std::clamp(object.ItemCount(), 1, kMaxStackSize);
+			d.x = at.x; d.y = at.y; d.z = at.z;
+		});
+
+		const std::span<const std::byte> bytes = encoder.Encode(state, limits);
+		if (bytes.empty())
+		{
+			std::cerr << "[Server] Refused to encode the item state\n";
+			return;
+		}
+
+		// Whole each time, so a lost one is made good by the next. Sent again when
+		// it changes, and now and then even when it doesn't.
+		const bool changed = !std::equal(bytes.begin(), bytes.end(), lastItemState.begin(), lastItemState.end());
+		if (!changed && serverTick - lastItemStateTick < static_cast<std::uint32_t>(Net::kItemStateEveryTicks)) { return; }
+		lastItemState.assign(bytes.begin(), bytes.end());
+		lastItemStateTick = serverTick;
+
+		for (const Peer& peer : peers)
+		{
+			if (peer.welcomed && !peer.closing) { transport.Send(peer.connection, bytes, Net::Delivery::Unreliable); }
 		}
 	}
 
@@ -419,7 +498,7 @@ namespace Sim {
 		if (peer.welcomed && scene != nullptr)
 		{
 			scene->ReleaseStationsHeldBy(peer.slot, true);
-			if (peer.slot != 0) { scene->RemovePlayer(peer.slot); }
+			if (peer.slot != 0) { scene->DropEverything(peer.slot); scene->RemovePlayer(peer.slot); }
 		}
 		transport.Disconnect(peer.connection);
 		peer.closing = true;

@@ -101,8 +101,48 @@ void WorldEditor::showInteractableObject(InteractableObject* object) {
 	}
 
 	if (object->interactType == INTERACT_ITEM) {
-		ImGui::InputInt("Activator Value", &object->activator);
-		if (ImGui::Button("Self Activator")) { object->activator = object->id; }
+		if (ImGui::BeginCombo("Item", Sim::ItemName(object->variation))) {
+			for (int item = 0; item < Sim::ITEM_COUNT; ++item) {
+				if (ImGui::Selectable(Sim::ItemName(item), item == object->variation)) { object->variation = item; }
+			}
+			ImGui::EndCombo();
+		}
+		if (ImGui::InputInt("Count", &object->activator)) { object->activator = std::clamp(object->activator, 1, Sim::kMaxStackSize); }
+		if (!Sim::IsValidItem(object->variation)) { ImGui::TextColored(ImVec4(1, 0.4f, 0.4f, 1), "No such item: nothing to pick up"); }
+	}
+
+	// A Chest's contents, as authored: what it holds when the round starts
+	if (object->interactType == INTERACT_CHEST) {
+		ImGui::Text("Contents (%d/%d stacks)", object->items.StackCount(), object->items.Capacity());
+		std::vector<Sim::ItemStack> stacks = object->items.Stacks();
+		int removeAt = -1;
+		for (int i = 0; i < static_cast<int>(stacks.size()); ++i) {
+			ImGui::PushID(i);
+			ImGui::Text("%s x%d", Sim::ItemName(stacks[static_cast<std::size_t>(i)].item), stacks[static_cast<std::size_t>(i)].count);
+			ImGui::SameLine();
+			if (ImGui::SmallButton("Remove")) { removeAt = i; }
+			ImGui::PopID();
+		}
+		if (removeAt >= 0) {
+			stacks.erase(stacks.begin() + removeAt);
+			object->items.SetStacks(stacks);
+		}
+
+		static int addItem = Sim::ITEM_BATTERY;
+		static int addCount = 1;
+		if (ImGui::BeginCombo("Add Item", Sim::ItemName(addItem))) {
+			for (int item = 0; item < Sim::ITEM_COUNT; ++item) {
+				if (ImGui::Selectable(Sim::ItemName(item), item == addItem)) { addItem = item; }
+			}
+			ImGui::EndCombo();
+		}
+		ImGui::InputInt("Add Count", &addCount);
+		addCount = std::clamp(addCount, 1, Sim::kMaxStackSize);
+		if (ImGui::Button("Add To Chest")) {
+			const int left = object->items.Add(addItem, addCount);
+			if (left > 0) { statusMessage = "The chest is full: " + std::to_string(left) + " didn't fit"; }
+		}
+		ImGui::TextDisabled("Saved with the World save; a Full wipe puts this back");
 	}
 
 	ImGui::PopID();

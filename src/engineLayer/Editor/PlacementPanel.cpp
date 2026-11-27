@@ -3,6 +3,8 @@
 #include <AssetManager.h>
 #include <Render/Render.h>
 
+#include <algorithm>
+
 namespace Editor {
 
 // Object types a plain Game Object placement may use. Entity and Interactable
@@ -149,7 +151,7 @@ void WorldEditor::ShowPlacementPanel()
 	else if (placementKind == PLACE_INTERACTABLE)
 	{
 		ImGui::TextColored(ImVec4(0.0f, 1.0f, 1.0f, 1.0f), "Interactable");
-		ImGui::Combo("Interact Type", &stagingInteractType, "None\0Mini Game\0Unlock\0Item\0Exit\0");
+		ImGui::Combo("Interact Type", &stagingInteractType, "None\0Mini Game\0Unlock\0Item\0Exit\0Chest\0");
 
 		if (stagingInteractType == INTERACT_MINIGAME)
 		{
@@ -173,7 +175,22 @@ void WorldEditor::ShowPlacementPanel()
 		}
 		else if (stagingInteractType == INTERACT_ITEM)
 		{
-			ImGui::InputInt("Item ID", &stagingInteractValue);
+			stagingInteractValue = std::clamp(stagingInteractValue, 0, Sim::ITEM_COUNT - 1);
+			if (ImGui::BeginCombo("Item", Sim::ItemName(stagingInteractValue)))
+			{
+				for (int item = 0; item < Sim::ITEM_COUNT; ++item)
+				{
+					if (ImGui::Selectable(Sim::ItemName(item), item == stagingInteractValue)) { stagingInteractValue = item; }
+				}
+				ImGui::EndCombo();
+			}
+			ImGui::InputInt("Count", &stagingItemCount);
+			stagingItemCount = std::clamp(stagingItemCount, 1, Sim::kMaxStackSize);
+			ImGui::TextDisabled("Picked up with Interact, as much as the inventory has room for");
+		}
+		else if (stagingInteractType == INTERACT_CHEST)
+		{
+			ImGui::TextDisabled("Placed empty; fill it in the Object Browser");
 		}
 		else if (stagingInteractType == INTERACT_EXIT)
 		{
@@ -315,6 +332,7 @@ GameObject* WorldEditor::SpawnStagedObject(Vector3 position)
 			static_cast<InteractionType>(stagingInteractType),
 			stagingInteractValue, 0);
 		if (interactable.interactType == INTERACT_MINIGAME || interactable.interactType == INTERACT_EXIT) { interactable.targetId = stagingTargetId; }
+		if (interactable.interactType == INTERACT_ITEM) { interactable.activator = stagingItemCount; }
 		static_cast<GameObject&>(interactable) = object; // shared base fields
 		interactable.type = OBJECT_INTERACTABLE; // base copy overwrote the constructor's type
 		if (interactable.interactType == INTERACT_EXIT)

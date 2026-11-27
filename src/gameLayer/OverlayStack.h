@@ -15,6 +15,9 @@ enum class Overlay
 	Pause,
 	Jumpscare,
 	EndCard, // The round was won: a player escaped (MultiplayerSplitPlan.md Q61)
+	Inventory, // The local player's Items (CONTEXT.md: Inventory)
+	Trade,     // Opened from the Inventory: a Trade with another player
+	Chest,     // A Chest the server opened for the local player
 };
 
 // Display name, for the World Editor

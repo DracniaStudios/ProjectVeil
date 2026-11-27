@@ -16,6 +16,10 @@ namespace UI {
 	 * scene they are drawn for, never on whichever scene happens to be current.
 	 */
 	void drawOverlays(SceneManagement::Scene& scene);
+
+	// During gameplay, a line at the top of the screen when another player has
+	// asked the local player to trade, or a Trade is open
+	void drawTradeNotice(SceneManagement::Scene& scene);
 }
 
 #endif // OVERLAYS_H

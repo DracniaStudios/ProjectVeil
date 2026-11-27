@@ -64,6 +64,8 @@ namespace SceneManagement {
 		Player* player = PlayerInSlot(slot);
 		if (player == nullptr) { return; }
 
+		// A Trade with someone who left is over for the one still here
+		CancelTrade(slot);
 		players[slot].reset();
 	}
 
@@ -223,9 +225,13 @@ namespace SceneManagement {
 		Player* player = PlayerInSlot(slot);
 		if (player == nullptr) { return; }
 
-		// The artifact is what the Unlock pickups built; the pickups come back with
-		// the world, so it goes
-		player->DropArtifact();
+		// Everything carried came from the world, which comes back as authored, so
+		// it goes: the inventory, the artifact it held, any Trade and open Chest
+		CancelTrade(slot);
+		player->trade.Clear();
+		player->inventory.Clear();
+		player->openChest = -1;
+		player->ClearArtifact();
 
 		player->onEnable(); // full health and stamina, fresh buffs
 		player->isEnabled = true;
@@ -336,16 +342,24 @@ namespace SceneManagement {
 		}
 		stations.WriteToMap(gameMap);
 
-		unlockPickups.clear();
+		pickups.clear();
+		chests.clear();
 		gameMap.ForEachInteractable([&](const InteractableObject& object) {
-			if (object.interactType == INTERACT_UNLOCK) { unlockPickups.push_back(object.id); }
+			if (object.interactType == INTERACT_UNLOCK || object.interactType == INTERACT_ITEM) { pickups.push_back(object.id); }
+			if (object.interactType == INTERACT_CHEST) { chests.push_back(object.id); }
 		});
-		std::sort(unlockPickups.begin(), unlockPickups.end());
-		if (static_cast<int>(unlockPickups.size()) > Net::kMaxPickups)
+		std::sort(pickups.begin(), pickups.end());
+		std::sort(chests.begin(), chests.end());
+		if (static_cast<int>(pickups.size()) > Net::kMaxPickups)
 		{
-			std::cerr << "[Scene] The World save has " << unlockPickups.size() << " Unlock pickups; a joined client only sees the first "
+			std::cerr << "[Scene] The World save has " << pickups.size() << " pickups; a joined client only sees the first "
 				<< Net::kMaxPickups << " taken\n";
-			unlockPickups.resize(static_cast<std::size_t>(Net::kMaxPickups));
+			pickups.resize(static_cast<std::size_t>(Net::kMaxPickups));
+		}
+		if (static_cast<int>(chests.size()) > Net::kMaxChests)
+		{
+			std::cerr << "[Scene] The World save has " << chests.size() << " Chests; only the first " << Net::kMaxChests << " open\n";
+			chests.resize(static_cast<std::size_t>(Net::kMaxChests));
 		}
 
 		contentHash = World::ContentHash(*this);
@@ -580,6 +594,9 @@ namespace SceneManagement {
 				entity.update(&scene, delta);
 				clampObject(entity, scene.limitYBounds);
 			});
+
+		// Chests out of reach close, and Trades whose partner left end
+		if (!editorFrozen) { scene.UpdateItemReach(); }
 
 		// After the entities have settled, so the Director advises on the state the
 		// stalker actually ended the frame in rather than the previous one.

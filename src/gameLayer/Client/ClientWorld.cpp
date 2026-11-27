@@ -53,7 +53,7 @@ namespace Client {
 		{
 			if (!state.hasArtifact)
 			{
-				if (player.artifact || player.artifactUnlocked != -1) { player.DropArtifact(); }
+				if (player.artifact || player.artifactUnlocked != -1) { player.ClearArtifact(); }
 				return;
 			}
 			if (!player.artifact || player.artifactUnlocked != state.artifactTier) { player.HoldArtifact(state.artifactTier); }
@@ -124,6 +124,20 @@ namespace Client {
 		{
 			if (state != ConnectionState::Welcomed) { continue; }
 			Send(Net::StationRequestMsg{ request.action, request.stationIndex }, Net::Delivery::Reliable);
+		}
+	}
+
+	void ClientWorld::SendItemRequests(SceneManagement::Scene& scene)
+	{
+		for (const Sim::ItemRequest& request : scene.TakeItemRequests())
+		{
+			if (state != ConnectionState::Welcomed) { continue; }
+			Net::ItemRequestMsg message;
+			message.action = request.action;
+			message.item = std::clamp(request.item, 0, Sim::ITEM_COUNT - 1);
+			message.count = std::clamp(request.count, 0, Sim::kMaxOfferCount);
+			message.target = Sim::IsValidSlot(request.target) ? request.target : 0;
+			Send(message, Net::Delivery::Reliable);
 		}
 	}
 
@@ -201,6 +215,17 @@ namespace Client {
 
 		if (const auto* snapshot = std::get_if<Net::SnapshotMsg>(&message)) { OnSnapshot(scene, *snapshot); return; }
 
+		if (const auto* items = std::get_if<Net::ItemStateMsg>(&message))
+		{
+			// Attached, the server changed this very scene already
+			++itemStatesReceived;
+			if (!remote) { return; }
+			itemState = *items;
+			itemStatePending = true;
+			ApplyItemState(*scene);
+			return;
+		}
+
 		if (const auto* caught = std::get_if<Net::PlayerCaughtMsg>(&message))
 		{
 			if (caught->slot >= maxPlayers) { return; }
@@ -248,6 +273,7 @@ namespace Client {
 		// put the look back too; the next Snapshot carries it (ReconcileLook).
 		scene->QuitMiniGame();
 		scene->stationRequests.clear();
+		scene->itemRequests.clear();
 	}
 
 	void ClientWorld::ReconcileLook(float serverYaw, float serverPitch, std::uint32_t ackSeq)
@@ -423,14 +449,17 @@ namespace Client {
 		}
 		if (changed) { scene.stations.WriteToMap(scene.gameMap); }
 
-		// Unlock pickups: hidden while the server's world no longer has one, shown
-		// again when a Full wipe brings it back. Only ones this client hid are
-		// shown again, so nothing else that disables a pickup is undone.
-		if (pickupHidden.size() != scene.unlockPickups.size()) { pickupHidden.assign(scene.unlockPickups.size(), false); }
-		const int pickups = std::min(newest.snapshot.pickupCount, static_cast<int>(scene.unlockPickups.size()));
+		// A player the last ItemState named may only exist now
+		if (itemStatePending) { ApplyItemState(scene); }
+
+		// Pickups: hidden while the server's world no longer has one, shown again
+		// when a Full wipe brings it back. Only ones this client hid are shown
+		// again, so nothing else that disables a pickup is undone.
+		if (pickupHidden.size() != scene.pickups.size()) { pickupHidden.assign(scene.pickups.size(), false); }
+		const int pickups = std::min(newest.snapshot.pickupCount, static_cast<int>(scene.pickups.size()));
 		for (int i = 0; i < pickups; ++i)
 		{
-			InteractableObject* pickup = scene.gameMap.FindInteractable(scene.unlockPickups[static_cast<std::size_t>(i)]);
+			InteractableObject* pickup = scene.gameMap.FindInteractable(scene.pickups[static_cast<std::size_t>(i)]);
 			if (pickup == nullptr) { continue; }
 			const bool taken = newest.snapshot.pickupTaken[static_cast<std::size_t>(i)];
 			if (taken && !pickupHidden[static_cast<std::size_t>(i)])
@@ -446,5 +475,66 @@ namespace Client {
 				pickupHidden[static_cast<std::size_t>(i)] = false;
 			}
 		}
+	}
+
+	void ClientWorld::ApplyItemState(SceneManagement::Scene& scene)
+	{
+		const auto toVector = [](const auto& list) {
+			return std::vector<Sim::ItemStack>(list.stacks.begin(), list.stacks.begin() + std::clamp(list.count, 0, static_cast<int>(list.stacks.size())));
+		};
+
+		// Players: what they carry, offer and have open. One the Snapshots haven't
+		// brought yet keeps the state pending, to be applied when it arrives.
+		bool everyone = true;
+		for (int i = 0; i < itemState.playerCount; ++i)
+		{
+			const Net::ItemStatePlayer& state = itemState.players[static_cast<std::size_t>(i)];
+			Player* player = scene.PlayerInSlot(state.slot);
+			if (player == nullptr) { everyone = false; continue; }
+			player->inventory.SetStacks(toVector(state.inventory));
+			player->openChest = state.openChest;
+			player->trade.partner = state.tradePartner;
+			player->trade.accepted = state.tradeAccepted;
+			player->trade.offer = toVector(state.offer);
+		}
+		itemStatePending = !everyone;
+
+		// Chests, by their place in the same World save's list
+		for (int i = 0; i < itemState.chestCount; ++i)
+		{
+			if (InteractableObject* chest = scene.ChestAt(i)) { chest->items.SetStacks(toVector(itemState.chests[static_cast<std::size_t>(i)])); }
+		}
+
+		// Dropped Items: laid under the server's id, moved or changed in place, and
+		// taken away once the server's world no longer has them
+		std::vector<std::uint64_t> listed;
+		for (int i = 0; i < itemState.dropCount; ++i)
+		{
+			const Net::ItemStateDrop& drop = itemState.drops[static_cast<std::size_t>(i)];
+			const Vector3 at = { drop.x, drop.y, drop.z };
+			listed.push_back(drop.id);
+
+			InteractableObject* laid = scene.gameMap.FindInteractable(drop.id);
+			if (laid != nullptr && !scene.IsDroppedItem(*laid)) { continue; } // this World save's own object: never touched
+			if (laid != nullptr && laid->ItemId() != drop.item) { laid->Destroy(); scene.gameMap.SweepDestroyed(&scene); laid = nullptr; }
+			if (laid == nullptr)
+			{
+				InteractableObject made = SceneManagement::Scene::MakeDroppedItem(drop.item, drop.count, at);
+				made.id = drop.id;
+				made.type = OBJECT_INTERACTABLE;
+				laid = scene.gameMap.RestoreInteractable(std::make_unique<InteractableObject>(std::move(made)));
+				if (laid == nullptr) { continue; }
+			}
+			laid->activator = drop.count;
+			if (Vector3Distance(laid->getPosition(), at) > 0.001f) { laid->rigidBody3D.Teleport(at); }
+		}
+
+		bool removed = false;
+		scene.gameMap.ForEachInteractable([&](InteractableObject& object) {
+			if (!scene.IsDroppedItem(object) || std::find(listed.begin(), listed.end(), object.id) != listed.end()) { return; }
+			object.Destroy();
+			removed = true;
+		});
+		if (removed) { scene.gameMap.SweepDestroyed(&scene); }
 	}
 }

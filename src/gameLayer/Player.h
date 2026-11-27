@@ -7,6 +7,7 @@
 #include <Entity.h>
 #include <randomStuff.h>
 #include <sim/PlayerCommand.h>
+#include <sim/Items.h>
 
 struct PlayerCamera : Camera3D
 {
@@ -38,21 +39,36 @@ struct Player : Entity
 	// Game Mechanics
 	Vector2 moveDirection = {};
 	PlayerCamera camera = {};
-	// The artifact this player carries, once an Unlock pickup has given one. Owned
-	// by value: it is not a world object (no id, not saved, never collides), so it
-	// never enters the GameMap.
+	// The Items this player carries (CONTEXT.md: Inventory). The server's to
+	// change; a joined client is told it by the server's item state.
+	Sim::Inventory inventory;
+
+	// This player's side of a Trade, if any
+	Sim::TradeState trade;
+
+	// The Chest this player has open, by its place in Scene::chests, or -1
+	int openChest = -1;
+
+	// The artifact this player holds in front of them: the model of the highest
+	// Artifact Item in the inventory (SyncArtifactFromInventory). Owned by value:
+	// it is not a world object (no id, not saved, never collides), so it never
+	// enters the GameMap. Dropped, the Item is a world object of its own.
 	std::optional<GameObject> artifact;
 
 	int artifactMode = 0;
 	int artifactUnlocked = -1;
 
 	// Carries the artifact at this tier (its model is that tier's), making it if
-	// the player has none. The server calls it from an Unlock pickup; a joined
-	// client calls it with the tier the server's Snapshot says.
+	// the player has none. A joined client calls it with the tier the server's
+	// Snapshot says.
 	void HoldArtifact(int tier);
 
-	// No artifact, no tier, mode back to 0: a Full wipe, or a Snapshot saying so
-	void DropArtifact();
+	// No artifact held, no tier, mode back to 0. The inventory is left as it is.
+	void ClearArtifact();
+
+	// Holds the artifact of the highest Artifact Item in the inventory, or none.
+	// The server calls it whenever the inventory changes.
+	void SyncArtifactFromInventory();
 
 	// Holds the carried artifact in front of the eye and to the left, and runs
 	// its body for `deltaTime`. Nothing without an artifact.

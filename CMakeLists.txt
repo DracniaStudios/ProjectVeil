@@ -133,9 +133,11 @@ set(VEIL_SIM_SOURCES
 	"${CMAKE_CURRENT_SOURCE_DIR}/src/sim/StationTable.cpp"
 	"${CMAKE_CURRENT_SOURCE_DIR}/src/sim/Presentation.cpp"
 	"${CMAKE_CURRENT_SOURCE_DIR}/src/sim/Worlds.cpp"
+	"${CMAKE_CURRENT_SOURCE_DIR}/src/sim/Items.cpp"
 	"${CMAKE_CURRENT_SOURCE_DIR}/src/net/Protocol.cpp"
 	"${CMAKE_CURRENT_SOURCE_DIR}/src/net/LoopbackTransport.cpp"
 	"${CMAKE_CURRENT_SOURCE_DIR}/src/engineLayer/SceneManagement/Scene.cpp"
+	"${CMAKE_CURRENT_SOURCE_DIR}/src/engineLayer/SceneManagement/SceneItems.cpp"
 	"${CMAKE_CURRENT_SOURCE_DIR}/src/engineLayer/Save/SaveSystem.cpp"
 	"${CMAKE_CURRENT_SOURCE_DIR}/src/engineLayer/Save/SaveStore.cpp"
 	"${CMAKE_CURRENT_SOURCE_DIR}/src/engineLayer/World/WorldKey.cpp"
@@ -317,5 +319,11 @@ if (VEIL_BUILD_SIM_TESTS)
 	target_link_libraries(veil_sim_headless_tests PRIVATE veil_sim)
 	add_test(NAME veil_sim_headless COMMAND veil_sim_headless_tests)
 	set_tests_properties(veil_sim_headless PROPERTIES ENVIRONMENT "VEIL_RESOURCES_DIR=${CMAKE_CURRENT_SOURCE_DIR}/resources")
+
+	# Items, inventories, Chests and Trades: the server's rules, veil_sim only
+	add_executable(veil_inventory_tests "${CMAKE_CURRENT_SOURCE_DIR}/tests/InventoryTests.cpp")
+	set_property(TARGET veil_inventory_tests PROPERTY CXX_STANDARD 23)
+	target_link_libraries(veil_inventory_tests PRIVATE veil_sim)
+	add_test(NAME veil_inventory COMMAND veil_inventory_tests)
 endif()
 

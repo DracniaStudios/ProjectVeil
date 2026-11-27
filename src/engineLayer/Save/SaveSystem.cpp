@@ -128,6 +128,11 @@ namespace SaveSystem
 		if (gameScope && scene.PlayerInSlot(0) != nullptr)
 		{
 			j["Player"] = scene.PlayerInSlot(0)->formatToJson();
+
+			// What the player carries; the held artifact follows from it on load
+			Json inventory = Json::array();
+			for (const Sim::ItemStack& stack : scene.PlayerInSlot(0)->inventory.Stacks()) { inventory.push_back({ { "Item", stack.item }, { "Count", stack.count } }); }
+			j["Player"]["Inventory"] = inventory;
 		}
 
 		return j;
@@ -334,6 +339,22 @@ namespace SaveSystem
 			{
 				// loadFromJson binds nothing; this is the player's one bind
 				scene.PlayerInSlot(0)->loadVisuals();
+			}
+
+			// Saves from before Items carry no inventory: the player keeps whatever
+			// the artifact fields said
+			if (save["Player"].contains("Inventory") && save["Player"]["Inventory"].is_array())
+			{
+				std::vector<Sim::ItemStack> stacks;
+				for (const Json& stack : save["Player"]["Inventory"])
+				{
+					if (stack.is_object()) { stacks.push_back({ stack.value("Item", -1), stack.value("Count", 0) }); }
+				}
+				Player& player = *scene.PlayerInSlot(0);
+				player.inventory.SetStacks(stacks);
+				player.trade.Clear();
+				player.openChest = -1;
+				player.SyncArtifactFromInventory();
 			}
 		}
 

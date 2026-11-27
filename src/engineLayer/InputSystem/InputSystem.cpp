@@ -112,6 +112,7 @@ namespace InputSystem {
 		// UI Action
 		CreateAction(ACTION_UI_BACK, "Back", K(Platform::Key::Tab), B(Platform::GamepadButton::MiddleLeft));
 		CreateAction(ACTION_UI_PAUSE, "Pause", K(Platform::Key::Escape), B(Platform::GamepadButton::MiddleRight));
+		CreateAction(ACTION_UI_INVENTORY, "Inventory", K(Platform::Key::I), B(Platform::GamepadButton::LeftTrigger1));
 
 	}
 }

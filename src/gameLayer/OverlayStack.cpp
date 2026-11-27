@@ -13,6 +13,9 @@ const char* OverlayName(Overlay overlay)
 	case Overlay::Pause:       return "Pause";
 	case Overlay::Jumpscare:   return "Jumpscare";
 	case Overlay::EndCard:     return "End Card";
+	case Overlay::Inventory:   return "Inventory";
+	case Overlay::Trade:       return "Trade";
+	case Overlay::Chest:       return "Chest";
 	}
 	return "Unknown";
 }

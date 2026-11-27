@@ -53,9 +53,33 @@ namespace SceneManagement {
 		// The Back action backs out of whatever overlay is on top. Backing out of a
 		// minigame quits it, so it is ended here: the stack only records that it closed.
 		if (inputSystem->IsActionPressed(InputSystem::ACTION_UI_BACK)) {
-			if (scene.overlays.BackPressed() == Overlay::MiniGame) {
+			const std::optional<Overlay> closed = scene.overlays.BackPressed();
+			if (closed == Overlay::MiniGame) {
 				scene.QuitMiniGame();
 			}
+			// Backing out of a Chest closes it on the server too
+			if (closed == Overlay::Chest) {
+				scene.itemRequests.push_back({ Sim::ItemAction::ChestClose });
+			}
+		}
+
+		// The Inventory opens over gameplay and closes again with the same key,
+		// along with a Trade screen opened from it
+		if (!worldEditor->IsEnabled() && local != nullptr && inputSystem->IsActionPressed(InputSystem::ACTION_UI_INVENTORY)) {
+			const std::optional<Overlay> top = scene.overlays.Top();
+			if (scene.overlays.GameplayHasInput()) { scene.overlays.Open(Overlay::Inventory); }
+			else if (top == Overlay::Inventory || top == Overlay::Trade) {
+				scene.overlays.Close(Overlay::Trade);
+				scene.overlays.Close(Overlay::Inventory);
+			}
+		}
+
+		// The Chest overlay follows the server: open once it opens a Chest for the
+		// local player, closed once it closes it (walked away, wiped)
+		if (local != nullptr && local->openChest != scene.shownChest) {
+			if (local->openChest >= 0) { scene.overlays.Open(Overlay::Chest); }
+			else { scene.overlays.Close(Overlay::Chest); }
+			scene.shownChest = local->openChest;
 		}
 
 		// Pause opens over gameplay only, and never from inside the World Editor
@@ -90,6 +114,9 @@ namespace SceneManagement {
 
 		// The dimming and the top overlay's panel, Title through MiniGame
 		UI::drawOverlays(scene);
+
+		// Another player asked to trade, or a Trade is open
+		UI::drawTradeNotice(scene);
 
 		// Over the overlays, the reticle during gameplay. Inside a MiniGame the
 		// player is the game's own cursor, which the game draws.

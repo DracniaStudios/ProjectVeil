@@ -47,13 +47,14 @@ bool InteractableObject::IsExitUnlocked(const GameMap& gameMap) const
 	return anyStation && allDone;
 }
 
-void Unlock(SceneManagement::Scene& /*scene*/, InteractableObject* interactable, Player& by)
+// The Artifact is an Item: an Unlock pickup hands the player the Artifact of
+// its tier, in place of a lower one they carry. The tier only goes up, and
+// stays within the MiniGames there are. A joined client is told by the
+// server's Snapshot and item state (ClientWorld).
+void Unlock(SceneManagement::Scene& scene, InteractableObject* interactable, Player& by)
 {
 	std::cout << "[InteractableObject] Unlocking MiniGame: " << interactable->variation << "\n";
-	// The tier only goes up, and stays within the MiniGames there are. A joined
-	// client is told its tier by the server's Snapshot (ClientWorld).
-	const int tier = Clamp(std::max(by.artifactUnlocked, interactable->variation), MINI_GAME_FLAPPY_BIRD_ID, MINI_GAME_RO_SHAM_BOO_ID);
-	by.HoldArtifact(tier);
+	if (!scene.GiveArtifact(by, interactable->variation)) { return; } // no room: the pickup stays
 
 	interactable->isInteractable = false;
 
@@ -87,6 +88,8 @@ void InteractableObject::onInteract(SceneManagement::Scene& scene, Player& by)
 	const InteractionType type = interactType;
 	if (type == INTERACT_MINIGAME) { ActivateMiniGame(scene, this, by); }
 	else if (type == INTERACT_UNLOCK) { Unlock(scene, this, by); }
+	else if (type == INTERACT_ITEM) { scene.PickUpItem(by, *this); }
+	else if (type == INTERACT_CHEST) { scene.OpenChest(Sim::SlotForPlayerId(by.id), scene.ChestIndexOf(id)); }
 
 }
 
@@ -101,6 +104,12 @@ Json InteractableObject::formatToJson()
 	j["IsInteractable"] = isInteractable;
 	j["IsCompleted"] = isCompleted;
 	j["MinimumSeconds"] = minimumSeconds;
+	if (interactType == INTERACT_CHEST)
+	{
+		Json stacks = Json::array();
+		for (const Sim::ItemStack& stack : items.Stacks()) { stacks.push_back({ { "Item", stack.item }, { "Count", stack.count } }); }
+		j["Items"] = stacks;
+	}
 	// isRunningMiniGame is deliberately not persisted: it means "occupied right
 	// now", and a save reloaded later has nobody standing at the station.
 	return j;
@@ -125,6 +134,18 @@ bool InteractableObject::loadFromJson(Json& j)
 		targetId = static_cast<std::uint64_t>(std::max(activator, 0));
 		activator = 0;
 	}
+
+	// A Chest's contents, with anything this build doesn't know dropped
+	std::vector<Sim::ItemStack> stacks;
+	if (interactType == INTERACT_CHEST && j.contains("Items") && j["Items"].is_array())
+	{
+		for (const Json& stack : j["Items"])
+		{
+			if (!stack.is_object()) { continue; }
+			stacks.push_back({ stack.value("Item", -1), stack.value("Count", 0) });
+		}
+	}
+	items.SetStacks(stacks);
 
 	isInteractable = true;
 	isCompleted = j.value("IsCompleted", false);

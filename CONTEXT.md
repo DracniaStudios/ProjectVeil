@@ -62,6 +62,28 @@ _Avoid_: reset, wipe
 The lights, atmosphere, exposure and shadows a world is authored with, kept in its World save, so each scene is lit its own way. A Setting can change how it looks on screen, never what the world holds.
 _Avoid_: lighting settings, graphics settings
 
+### Items
+
+**Item**:
+A thing a player can carry, known only by its ItemId: two of the same id are the same thing, so they stack, up to the item's stack size. An Item lies in the world until a player picks it up with Interact, and goes back into the world when a player drops it.
+_Avoid_: pickup (that is an Item or Unlock lying in the world), object
+
+**Artifact**:
+The Item that unlocks MiniGames, one ItemId per tier. A player holds the highest Artifact in their Inventory in front of them, and its tier gates the Task stations they can claim. An Unlock pickup hands it out, replacing a lower one; dropped or traded, it takes its tier with it.
+_Avoid_: cube, Rubik's cube
+
+**Inventory**:
+The stacks of Items a player carries, at most twelve. The server's to change; a player only asks.
+_Avoid_: bag, backpack
+
+**Chest**:
+A world object that holds stacks of Items. A player opens one with Interact and moves Items in and out while standing near it. What it holds at the start is authored in its World save; a Full wipe puts that back.
+_Avoid_: container, box, storage
+
+**Trade**:
+Two players swapping Items. It opens once each has asked the other, from the Inventory's Trade button. Each side offers stacks; changing either offer takes both acceptances back, and the swap happens whole, or not at all, once both accept.
+_Avoid_: exchange, give
+
 ### Saves
 
 **Game save**:

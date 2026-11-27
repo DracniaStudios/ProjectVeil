@@ -200,6 +200,42 @@ static void TestRoundTrips()
 	Check(RoundTrip(StationEventMsg{ Sim::StationEventKind::Denied, 0, 15 }, out) && std::get<StationEventMsg>(out).kind == Sim::StationEventKind::Denied && std::get<StationEventMsg>(out).slot == 15, "StationEvent");
 	Check(RoundTrip(PlayerCaughtMsg{ 2 }, out) && std::get<PlayerCaughtMsg>(out).slot == 2, "PlayerCaught");
 	Check(RoundTrip(RoundOverMsg{ Sim::RoundOutcome::Escaped, 41 }, out) && std::get<RoundOverMsg>(out).outcome == Sim::RoundOutcome::Escaped && std::get<RoundOverMsg>(out).roundEpoch == 41, "RoundOver");
+
+	ItemRequestMsg request{ Sim::ItemAction::TradeOffer, Sim::ITEM_COIN, 250, 3 };
+	Check(RoundTrip(request, out) && std::get<ItemRequestMsg>(out).action == Sim::ItemAction::TradeOffer && std::get<ItemRequestMsg>(out).item == Sim::ITEM_COIN
+		&& std::get<ItemRequestMsg>(out).count == 250 && std::get<ItemRequestMsg>(out).target == 3, "ItemRequest");
+
+	ItemStateMsg items;
+	items.playerCount = 2;
+	items.players[0].slot = 0;
+	items.players[0].inventory.count = 2;
+	items.players[0].inventory.stacks[0] = { Sim::ITEM_ARTIFACT_3, 1 };
+	items.players[0].inventory.stacks[1] = { Sim::ITEM_BATTERY, 10 };
+	items.players[0].tradePartner = 1;
+	items.players[0].tradeAccepted = true;
+	items.players[0].offer.count = 1;
+	items.players[0].offer.stacks[0] = { Sim::ITEM_BATTERY, 10 };
+	items.players[1].slot = 1;
+	items.players[1].openChest = 2;
+	items.chestCount = 3;
+	items.chests[2].count = 1;
+	items.chests[2].stacks[0] = { Sim::ITEM_COIN, 99 };
+	items.dropCount = 1;
+	items.drops[0] = { 4242u, Sim::ITEM_KEY, 1, 1.5f, 0.25f, -3.0f };
+	const bool itemsOk = RoundTrip(items, out);
+	const ItemStateMsg* got = itemsOk ? std::get_if<ItemStateMsg>(&out) : nullptr;
+	Check(got != nullptr && got->playerCount == 2 && got->players[0].inventory.count == 2 && got->players[0].inventory.stacks[0].item == Sim::ITEM_ARTIFACT_3
+		&& got->players[0].tradePartner == 1 && got->players[0].tradeAccepted && got->players[0].offer.stacks[0].count == 10
+		&& got->players[1].tradePartner == -1 && got->players[1].openChest == 2, "ItemState players");
+	Check(got != nullptr && got->chestCount == 3 && got->chests[2].stacks[0].count == 99 && got->chests[0].count == 0, "ItemState Chests");
+	Check(got != nullptr && got->dropCount == 1 && got->drops[0].id == 4242u && got->drops[0].item == Sim::ITEM_KEY && got->drops[0].z == -3.0f, "ItemState drops");
+
+	// Out of range is refused before it is written
+	Encoder encoder;
+	ItemStateMsg bad = items;
+	bad.players[0].inventory.stacks[1].count = Sim::kMaxStackSize + 1;
+	Check(encoder.Encode(bad, StationLimits()).empty(), "an ItemState stack over the wire's limit isn't encoded");
+	Check(encoder.Encode(ItemRequestMsg{ Sim::ItemAction::Drop, Sim::ITEM_COUNT, 1, 0 }, StationLimits()).empty(), "an ItemRequest for no item isn't encoded");
 }
 
 static void TestSizes()

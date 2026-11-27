@@ -147,6 +147,7 @@ namespace Editor {
 		// Interactable extras, applied on spawn when placing an Interactable
 		int stagingInteractType = INTERACT_NONE;
 		int stagingInteractValue = 0;
+		int stagingItemCount = 1; // An Item's count (INTERACT_ITEM)
 		std::uint64_t stagingTargetId = 0; // A Task station's Target; 0 toggles itself
 
 		/** Object & Entity Inspector State **/

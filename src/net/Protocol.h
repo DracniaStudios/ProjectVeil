@@ -14,8 +14,13 @@
 // v2: a Snapshot also carries each player's artifact (held, tier, mode) and
 // which of the World save's Unlock pickups are taken, so a joined client sees
 // what the server decided instead of its own untouched copy.
+//
+// v3: Items (CONTEXT.md). ItemRequest asks the server to drop, move between a
+// Chest and the inventory, or trade; ItemState carries every player's
+// inventory and Trade, every Chest and every dropped Item, whole each time.
 
 #include <sim/GameEvents.h>
+#include <sim/Items.h>
 #include <sim/PlayerCommand.h>
 #include <sim/Rules.h>
 #include <sim/Slots.h>
@@ -29,7 +34,7 @@
 
 namespace Net {
 
-	inline constexpr std::uint16_t kProtocolVersion = 2;
+	inline constexpr std::uint16_t kProtocolVersion = 3;
 	inline constexpr std::uint16_t kDefaultPort     = 7777;
 	inline constexpr int           kSnapshotRateHz  = 30;
 
@@ -40,7 +45,10 @@ namespace Net {
 	inline constexpr int kMaxCommandsPerMessage = 3;   // the last three, so one lost packet costs nothing
 	inline constexpr int kStalkerStateCount    = 4;    // the locked FSM (Q32)
 	inline constexpr int kArtifactTierCount    = 6;    // one per MiniGame, 0..5
-	inline constexpr int kMaxPickups           = 32;   // Unlock pickups a Snapshot can mark taken
+	inline constexpr int kMaxPickups           = 32;   // Unlock and Item pickups a Snapshot can mark taken
+	inline constexpr int kMaxChests            = 16;   // Chests an ItemState carries
+	inline constexpr int kMaxDrops             = 48;   // dropped Items the world holds at once: room for a leaving player's 12 stacks
+	inline constexpr int kItemStateEveryTicks  = 30;   // ItemState goes out when it changes, and at least this often
 
 	enum class MsgType : std::uint8_t {
 		Hello = 1,       // C→S reliable: worldHash, name
@@ -52,9 +60,11 @@ namespace Net {
 		StationEvent,    // S→C reliable: Granted / Denied / Released / Completed, index, slot
 		PlayerCaught,    // S→C reliable: slot
 		RoundOver,       // S→C reliable: outcome, roundEpoch
+		ItemRequest,     // C→S reliable: action, item, count, target (no slot)
+		ItemState,       // S→C unreliable: inventories, Trades, Chests, dropped Items, whole
 	};
 	inline constexpr int kFirstMsgType = 1;
-	inline constexpr int kLastMsgType  = 9;
+	inline constexpr int kLastMsgType  = 11;
 
 	enum class RejectReason : std::uint8_t { VersionMismatch, WorldMismatch, ServerFull, Count };
 	using StationAction = Sim::StationAction;
@@ -119,8 +129,52 @@ namespace Net {
 	struct PlayerCaughtMsg   { int slot = 0; };
 	struct RoundOverMsg      { Sim::RoundOutcome outcome = Sim::RoundOutcome::Caught; std::uint32_t roundEpoch = 0; };
 
+	struct ItemRequestMsg
+	{
+		Sim::ItemAction action = Sim::ItemAction::Drop;
+		int item = 0;   // 0..ITEM_COUNT-1
+		int count = 0;  // 0..kMaxOfferCount
+		int target = 0; // a Slot (TradeAsk)
+	};
+
+	// Stacks, at most N of them
+	template <int N>
+	struct StackList
+	{
+		int count = 0;
+		std::array<Sim::ItemStack, N> stacks = {};
+	};
+
+	struct ItemStatePlayer
+	{
+		int slot = 0;
+		StackList<Sim::kInventorySlots> inventory;
+		int openChest = -1;    // -1..kMaxChests-1
+		int tradePartner = -1; // -1..kMaxPlayers-1
+		bool tradeAccepted = false;        // only sent with a partner
+		StackList<Sim::kTradeSlots> offer; // counts up to kMaxOfferCount; may stand with no partner yet
+	};
+
+	struct ItemStateDrop
+	{
+		std::uint32_t id = 0; // the server's object id
+		int item = 0;
+		int count = 1;        // 1..kMaxStackSize
+		float x = 0.0f, y = 0.0f, z = 0.0f;
+	};
+
+	struct ItemStateMsg
+	{
+		int playerCount = 0;
+		std::array<ItemStatePlayer, Sim::kMaxPlayers> players = {};
+		int chestCount = 0; // in Scene::chests order
+		std::array<StackList<Sim::kInventorySlots>, kMaxChests> chests = {};
+		int dropCount = 0;
+		std::array<ItemStateDrop, kMaxDrops> drops = {};
+	};
+
 	using Message = std::variant<HelloMsg, WelcomeMsg, RejectMsg, CommandsMsg, SnapshotMsg,
-		StationRequestMsg, StationEventMsg, PlayerCaughtMsg, RoundOverMsg>;
+		StationRequestMsg, StationEventMsg, PlayerCaughtMsg, RoundOverMsg, ItemRequestMsg, ItemStateMsg>;
 
 	MsgType TypeOf(const Message& message);
 
