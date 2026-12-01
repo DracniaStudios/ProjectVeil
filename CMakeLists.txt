@@ -48,6 +48,11 @@ if (NOT VEIL_BACKEND MATCHES "^(raylib|sdl3gl)$")
 	message(FATAL_ERROR "VEIL_BACKEND must be raylib or sdl3gl, not '${VEIL_BACKEND}'")
 endif()
 
+# Every executable under tests/: the headless sim and inventory tests (ctest), the
+# screenshot diff (B-14) and, with sdl3gl, the GL probe. ON for a plain configure, so
+# CI still builds and runs them; the x64-debug preset turns it off, x64-debug-tests on.
+option(VEIL_BUILD_TESTS "Build the test executables in tests/" ON)
+
 add_subdirectory(thirdparty/imgui-docking)
 if (VEIL_BACKEND STREQUAL "raylib")
 	add_subdirectory(thirdparty/raylib-6.0)
@@ -79,15 +84,19 @@ else()
 	target_include_directories(imgui_backend_sdl3gl PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/thirdparty/imgui-docking/imgui/backends")
 	target_link_libraries(imgui_backend_sdl3gl PUBLIC imgui SDL3::SDL3-static)
 
-	add_executable(veil_gl_probe tests/GlProbe.cpp)
-	target_link_libraries(veil_gl_probe PRIVATE SDL3::SDL3-static veil_gl_externals)
+	if (VEIL_BUILD_TESTS)
+		add_executable(veil_gl_probe tests/GlProbe.cpp)
+		target_link_libraries(veil_gl_probe PRIVATE SDL3::SDL3-static veil_gl_externals)
+	endif()
 endif()
 
 # Parity harness: compares two PNG screenshots (B-14). Single file, stb_image from the
 # upstream copy in thirdparty/stb (ruling R-1); links nothing, so it exists for both backends.
-add_executable(veil_screenshot_diff "${CMAKE_CURRENT_SOURCE_DIR}/tests/ScreenshotDiff.cpp")
-set_property(TARGET veil_screenshot_diff PROPERTY CXX_STANDARD 23)
-target_include_directories(veil_screenshot_diff PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/thirdparty/stb")
+if (VEIL_BUILD_TESTS)
+	add_executable(veil_screenshot_diff "${CMAKE_CURRENT_SOURCE_DIR}/tests/ScreenshotDiff.cpp")
+	set_property(TARGET veil_screenshot_diff PROPERTY CXX_STANDARD 23)
+	target_include_directories(veil_screenshot_diff PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/thirdparty/stb")
+endif()
 add_subdirectory(thirdparty/FastNoise2-1.1.1)
 add_subdirectory(thirdparty/json-3.12.0) #Soon to me Customizable
 add_subdirectory(thirdparty/fmod-2.3.14)
@@ -311,8 +320,7 @@ steam_copy_runtime_libraries("${CMAKE_PROJECT_NAME}")
 fmod_copy_runtime_libraries("${CMAKE_PROJECT_NAME}")
 
 # Headless simulation test: links veil_sim and nothing else (A-decision.md D3)
-option(VEIL_BUILD_SIM_TESTS "Build the headless simulation test (links veil_sim only)" ON)
-if (VEIL_BUILD_SIM_TESTS)
+if (VEIL_BUILD_TESTS)
 	enable_testing()
 	add_executable(veil_sim_headless_tests "${CMAKE_CURRENT_SOURCE_DIR}/tests/HeadlessSimTests.cpp")
 	set_property(TARGET veil_sim_headless_tests PROPERTY CXX_STANDARD 23)

@@ -27,7 +27,16 @@
             },
             "cacheVariables": {
                 "CMAKE_BUILD_TYPE": "Debug",
-                "CMAKE_PROJECT_TOP_LEVEL_INCLUDES": "$env{VSINSTALLDIR}Common7/IDE/CommonExtensions/Microsoft/CMake/cmake/Microsoft/SegmentHeap.cmake"
+                "CMAKE_PROJECT_TOP_LEVEL_INCLUDES": "$env{VSINSTALLDIR}Common7/IDE/CommonExtensions/Microsoft/CMake/cmake/Microsoft/SegmentHeap.cmake",
+                "VEIL_BUILD_TESTS": "OFF"
+            }
+        },
+        {
+            "name": "x64-debug-tests",
+            "displayName": "x64 Debug (Tests)",
+            "inherits": "x64-debug",
+            "cacheVariables": {
+                "VEIL_BUILD_TESTS": "ON"
             }
         },
         {
