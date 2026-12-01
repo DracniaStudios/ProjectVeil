@@ -112,6 +112,9 @@ namespace InputSystem {
 		// UI Action
 		CreateAction(ACTION_UI_BACK, "Back", K(Platform::Key::Tab), B(Platform::GamepadButton::MiddleLeft));
 		CreateAction(ACTION_UI_PAUSE, "Pause", K(Platform::Key::Escape), B(Platform::GamepadButton::MiddleRight));
+		// Every gamepad button is taken, so the Inventory shares LeftTrigger1 with
+		// Editor_Down: one is read only in gameplay (Scene_frame skips it while the
+		// World Editor is open), the other only in the World Editor
 		CreateAction(ACTION_UI_INVENTORY, "Inventory", K(Platform::Key::I), B(Platform::GamepadButton::LeftTrigger1));
 
 	}

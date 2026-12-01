@@ -6,6 +6,8 @@
 // sends about its player: the server turns commands into state, never the
 // other way round (DedicatedServerPlan.md rule R4, MultiplayerSplitPlan.md E2).
 
+#include <algorithm>
+#include <cmath>
 #include <cstdint>
 
 namespace Sim {
@@ -61,6 +63,24 @@ namespace Sim {
 		repeat.yawDelta = 0.0f;
 		repeat.pitchDelta = 0.0f;
 		return repeat;
+	}
+
+	// The pitch limit, either way, in radians. Keeps the view off the poles.
+	inline constexpr float kPitchLimit = 1.5f;
+
+	// The most one command may turn the look, either way (rule P-6)
+	inline constexpr float kHalfTurn = 3.14159265358979323846f;
+
+	// Turns a look by one command's deltas. Never trusts the size of a turn: a
+	// NaN or a huge delta would leave the look pointing nowhere, so each is cut to
+	// kHalfTurn. Yaw wraps to (-pi, pi]; pitch stays within +/- kPitchLimit. The
+	// server's player and a joined client's prediction both turn through here,
+	// so the same deltas reach the same angles on both.
+	inline void TurnLook(float& yaw, float& pitch, float yawDelta, float pitchDelta)
+	{
+		const auto clampDelta = [](float delta) { return std::isfinite(delta) ? std::clamp(delta, -kHalfTurn, kHalfTurn) : 0.0f; };
+		yaw = std::remainder(yaw + clampDelta(yawDelta), 2.0f * kHalfTurn);
+		pitch = std::clamp(pitch + clampDelta(pitchDelta), -kPitchLimit, kPitchLimit);
 	}
 }
 

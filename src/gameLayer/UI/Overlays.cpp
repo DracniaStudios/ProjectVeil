@@ -213,17 +213,12 @@ namespace UI {
 			Rectangle{}, Rectangle{ 0.0f, 0.0f, 0.45f, 0.07f });
 
 		// Trading is the Inventory's own button
-		std::string trade = "Trade";
-		if (scene.TradeOpen(slot)) { trade = "Trade (open)"; }
-		else {
-			scene.ForEachPlayer([&](int other, Player& player) {
-				if (other != slot && player.trade.partner == slot) { trade = "Trade (asked)"; }
-			});
-		}
+		const std::string trade = scene.TradeOpen(slot) ? "Trade (open)" : scene.TradeAskFrom(slot) >= 0 ? "Trade (asked)" : "Trade";
 		if (drawButton(trade, Rectangle{}, Rectangle{ 0.5f, 0.0f, 0.24f, 0.07f })) { scene.overlays.Open(Overlay::Trade); }
 		if (drawButton("Close", Rectangle{}, Rectangle{ 0.76f, 0.0f, 0.24f, 0.07f })) { scene.overlays.Close(Overlay::Inventory); }
 
-		const std::string holding = local->artifact ? std::string("Holding: ") + Sim::ItemName(Sim::ArtifactItemForTier(local->artifactUnlocked)) : "Holding: nothing";
+		const int tier = local->ArtifactTier();
+		const std::string holding = tier >= 0 ? std::string("Holding: ") + Sim::ItemName(Sim::ArtifactItemForTier(tier)) : "Holding: nothing";
 		drawText(holding, Rectangle{}, Rectangle{ 0.0f, 0.075f, 1.0f, 0.05f });
 
 		if (inventory.Empty()) { drawText("Nothing carried. Pick Items up with Interact.", Rectangle{}, Rectangle{ 0.0f, kListTop, 1.0f, kRowHeight }); }
@@ -279,7 +274,7 @@ namespace UI {
 			int shown = 0;
 			scene.ForEachPlayer([&](int other, Player& player) {
 				if (other == slot || shown >= 4) { return; }
-				const bool askedUs = player.trade.partner == slot;
+				const bool askedUs = scene.TradeAskWaiting(other, slot);
 				const bool busy = scene.TradeOpen(other);
 				const std::string label = busy ? playerName(other) + " is trading" : askedUs ? "Accept " + playerName(other) : "Ask " + playerName(other);
 				const Rectangle at = { 0.25f * static_cast<float>(shown++), kWhoY, 0.24f, kWhoH };
@@ -374,11 +369,7 @@ namespace UI {
 
 		std::string notice;
 		if (scene.TradeOpen(slot)) { notice = "Trading with " + playerName(local->trade.partner) + ": press I, then Trade"; }
-		else {
-			scene.ForEachPlayer([&](int other, Player& player) {
-				if (other != slot && player.trade.partner == slot && notice.empty()) { notice = playerName(other) + " wants to trade: press I, then Trade"; }
-			});
-		}
+		else if (const int asker = scene.TradeAskFrom(slot); asker >= 0) { notice = playerName(asker) + " wants to trade: press I, then Trade"; }
 		if (!notice.empty()) { drawText(notice, Rectangle{}, Rectangle{ 0.25f, 0.04f, 0.5f, 0.05f }); }
 	}
 

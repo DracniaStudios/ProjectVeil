@@ -160,6 +160,20 @@ public:
 	int ItemId() const { return variation; }
 	int ItemCount() const { return activator > 0 ? activator : 1; }
 
+	// Something a player picks up with Interact: an Item, or an Unlock that hands
+	// out the Artifact
+	bool IsPickup() const { return interactType == INTERACT_ITEM || interactType == INTERACT_UNLOCK; }
+
+	// An Item a player laid in the world (Scene::DropItem), not one the World save
+	// placed. Set only by MakeDroppedItem and never saved: a World save written
+	// with one lying in it places it for good.
+	bool dropped = false;
+
+	// A dropped Item as it lies at `at`: its model, colour and DroppedItemScale.
+	// The server lays it; a joined client restores it under the server's id.
+	static InteractableObject MakeDroppedItem(int item, int count, Vector3 at);
+	static float DroppedItemScale(int item);
+
 	// The object this station's MiniGame toggles: its Target, or the station itself
 	// when it has none. nullptr when the Target no longer exists.
 	GameObject* FindMiniGameTarget(GameMap& gameMap);

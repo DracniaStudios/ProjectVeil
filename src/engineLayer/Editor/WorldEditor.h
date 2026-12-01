@@ -18,6 +18,10 @@
 
 namespace Editor {
 
+	// A combo of every Item by name, for choosing an ItemId. True when the choice
+	// changed this frame. Defined in ObjectBrowser.cpp.
+	bool ItemCombo(const char* label, int& item);
+
 	struct EditorCamera : Camera3D {
 		Vector3 forward = {};
 		Vector3 back = {};

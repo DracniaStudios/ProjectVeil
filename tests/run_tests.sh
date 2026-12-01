@@ -409,12 +409,13 @@ for suite in "StalkerFsmTests:stalker_fsm_tests" "EmitterTests:emitter_tests" \
              "WorldStoreTests:world_store_tests" \
              "NetProtocolTests:net_protocol_tests" \
              "ServerClientTests:server_client_tests" \
+             "RemoteClientTests:remote_client_tests" \
              "GnsTransportTests:gns_transport_tests" \
              "SpacetimeWorldStoreTests:spacetime_world_store_tests" \
              "HostProcessTests:host_process_tests" \
              "GameMapEcsTests:game_map_ecs_tests" \
              "TickDigestTests:tick_digest_tests" \
-             "AssetDecodeTests:asset_decode_tests" 
+             "AssetDecodeTests:asset_decode_tests" \
              "PresentationIndependenceTests:presentation_independence_tests"; do
 	SRC="tests/${suite%%:*}.cpp"
 	TEST_BIN="$OUT_DIR/${suite##*:}"

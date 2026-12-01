@@ -9,7 +9,7 @@
 #include <iostream>
 
 static_assert(STALKER_STATE_COUNT == Net::kStalkerStateCount, "a Snapshot carries exactly the FSM's states");
-static_assert(MINI_GAME_FLAPPY_BIRD_ID == 0 && MINI_GAME_RO_SHAM_BOO_ID + 1 == Net::kArtifactTierCount, "a Snapshot carries exactly the artifact's tiers");
+static_assert(MINI_GAME_FLAPPY_BIRD_ID == 0 && MINI_GAME_RO_SHAM_BOO_ID + 1 == Sim::kArtifactTiers, "one Artifact tier per MiniGame");
 
 namespace Sim {
 
@@ -139,13 +139,7 @@ namespace Sim {
 		if (peer == nullptr) { return; }
 		std::cout << "[Server] Connection " << connection << " (Slot " << peer->slot << ") went away\n";
 
-		if (peer->welcomed && scene != nullptr)
-		{
-			// Whatever it held is free again (S-4); its player drops what it carries
-			// and leaves. Slot 0 is the scene's own player and stays, items and all.
-			scene->ReleaseStationsHeldBy(peer->slot, true);
-			if (peer->slot != 0) { scene->DropEverything(peer->slot); scene->RemovePlayer(peer->slot); }
-		}
+		if (peer->welcomed && scene != nullptr) { scene->PlayerLeaves(peer->slot); }
 		peer->closing = true;
 	}
 
@@ -192,6 +186,7 @@ namespace Sim {
 		peer.welcomed = true;
 		peer.name = hello.name;
 		if (scene != nullptr) { scene->AddPlayer(slot); }
+		lastItemState.clear(); // the next tick's ItemState goes out, so it reaches the newcomer at once
 
 		Net::WelcomeMsg welcome;
 		welcome.slot = slot;
@@ -357,14 +352,9 @@ namespace Sim {
 			p.flashlight = player.flashlightOn;
 			p.crouching = player.isCrouching;
 
-			// Clamped, so a tier set by hand in the World Editor can't make the
-			// whole Snapshot unencodable
-			p.hasArtifact = player.artifact.has_value();
-			if (p.hasArtifact)
-			{
-				p.artifactTier = std::clamp(player.artifactUnlocked, 0, Net::kArtifactTierCount - 1);
-				p.artifactMode = std::clamp(player.artifactMode, -1, p.artifactTier);
-			}
+			// Clamped, so a mode set by hand in the World Editor can't make the whole
+			// Snapshot unencodable. The tier is the inventory's, in the item state.
+			p.artifactMode = std::clamp(player.artifactMode, -1, kArtifactTiers - 1);
 		});
 
 		scene->gameMap.ForEachStalker([&](Stalker& stalker) {
@@ -386,14 +376,6 @@ namespace Sim {
 			const StationEntry& entry = scene->stations.At(i);
 			snapshot.stations[static_cast<std::size_t>(i)].completed = entry.Completed();
 			snapshot.stations[static_cast<std::size_t>(i)].holder = entry.holder;
-		}
-
-		// A pickup leaves the world when it is taken, and a Full wipe restores it
-		// under the same id
-		snapshot.pickupCount = std::min(static_cast<int>(scene->pickups.size()), Net::kMaxPickups);
-		for (int i = 0; i < snapshot.pickupCount; ++i)
-		{
-			snapshot.pickupTaken[static_cast<std::size_t>(i)] = scene->gameMap.FindInteractable(scene->pickups[static_cast<std::size_t>(i)]) == nullptr;
 		}
 
 		for (const Peer& peer : peers)
@@ -425,19 +407,30 @@ namespace Sim {
 			toList(player.trade.offer, p.offer);
 		});
 
-		state.chestCount = std::min(static_cast<int>(scene->chests.size()), Net::kMaxChests);
+		state.chestCount = scene->chests.Count();
 		for (int i = 0; i < state.chestCount; ++i)
 		{
 			if (const InteractableObject* chest = scene->ChestAt(i)) { toList(chest->items.Stacks(), state.chests[static_cast<std::size_t>(i)]); }
 		}
 
+		// Every pickup still lying in the world: the World save's by id and count
+		// (one taken is missing; a Full wipe restores it under the same id), and
+		// every dropped Item whole, for a joined client to lay
 		scene->gameMap.ForEachInteractable([&](const InteractableObject& object) {
-			if (state.dropCount >= Net::kMaxDrops || object.pendingDestroy || !scene->IsDroppedItem(object) || !IsValidItem(object.ItemId())) { return; }
+			if (!object.IsPickup() || object.pendingDestroy) { return; }
+			const int count = std::clamp(object.ItemCount(), 1, kMaxStackSize);
+			if (!object.dropped)
+			{
+				if (state.pickupCount >= Net::kMaxPickups) { return; }
+				state.pickups[static_cast<std::size_t>(state.pickupCount++)] = { static_cast<std::uint32_t>(object.id), count };
+				return;
+			}
+			if (state.dropCount >= Net::kMaxDrops || !IsValidItem(object.ItemId())) { return; }
 			Net::ItemStateDrop& d = state.drops[static_cast<std::size_t>(state.dropCount++)];
 			const Vector3 at = object.getPosition();
 			d.id = static_cast<std::uint32_t>(object.id);
 			d.item = object.ItemId();
-			d.count = std::clamp(object.ItemCount(), 1, kMaxStackSize);
+			d.count = count;
 			d.x = at.x; d.y = at.y; d.z = at.z;
 		});
 
@@ -495,11 +488,7 @@ namespace Sim {
 		if (peer.closing) { return; }
 		std::cout << "[Server] Closing connection " << peer.connection << ": " << reason << "\n";
 		lastCloseReason = reason;
-		if (peer.welcomed && scene != nullptr)
-		{
-			scene->ReleaseStationsHeldBy(peer.slot, true);
-			if (peer.slot != 0) { scene->DropEverything(peer.slot); scene->RemovePlayer(peer.slot); }
-		}
+		if (peer.welcomed && scene != nullptr) { scene->PlayerLeaves(peer.slot); }
 		transport.Disconnect(peer.connection);
 		peer.closing = true;
 	}

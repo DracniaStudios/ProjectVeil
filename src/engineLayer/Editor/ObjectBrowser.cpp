@@ -9,6 +9,20 @@
 
 namespace Editor {
 
+bool ItemCombo(const char* label, int& item)
+{
+	bool changed = false;
+	if (ImGui::BeginCombo(label, Sim::ItemName(item)))
+	{
+		for (int candidate = 0; candidate < Sim::ITEM_COUNT; ++candidate)
+		{
+			if (ImGui::Selectable(Sim::ItemName(candidate), candidate == item)) { changed = candidate != item; item = candidate; }
+		}
+		ImGui::EndCombo();
+	}
+	return changed;
+}
+
 namespace
 {
 	constexpr ImVec4 kHeaderColour = ImVec4(0.0f, 1.0f, 0.0f, 1.0f);
@@ -101,12 +115,7 @@ void WorldEditor::showInteractableObject(InteractableObject* object) {
 	}
 
 	if (object->interactType == INTERACT_ITEM) {
-		if (ImGui::BeginCombo("Item", Sim::ItemName(object->variation))) {
-			for (int item = 0; item < Sim::ITEM_COUNT; ++item) {
-				if (ImGui::Selectable(Sim::ItemName(item), item == object->variation)) { object->variation = item; }
-			}
-			ImGui::EndCombo();
-		}
+		ItemCombo("Item", object->variation);
 		if (ImGui::InputInt("Count", &object->activator)) { object->activator = std::clamp(object->activator, 1, Sim::kMaxStackSize); }
 		if (!Sim::IsValidItem(object->variation)) { ImGui::TextColored(ImVec4(1, 0.4f, 0.4f, 1), "No such item: nothing to pick up"); }
 	}
@@ -130,12 +139,7 @@ void WorldEditor::showInteractableObject(InteractableObject* object) {
 
 		static int addItem = Sim::ITEM_BATTERY;
 		static int addCount = 1;
-		if (ImGui::BeginCombo("Add Item", Sim::ItemName(addItem))) {
-			for (int item = 0; item < Sim::ITEM_COUNT; ++item) {
-				if (ImGui::Selectable(Sim::ItemName(item), item == addItem)) { addItem = item; }
-			}
-			ImGui::EndCombo();
-		}
+		ItemCombo("Add Item", addItem);
 		ImGui::InputInt("Add Count", &addCount);
 		addCount = std::clamp(addCount, 1, Sim::kMaxStackSize);
 		if (ImGui::Button("Add To Chest")) {

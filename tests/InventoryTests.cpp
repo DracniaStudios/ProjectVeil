@@ -27,6 +27,8 @@
 #include <string>
 #include <vector>
 
+#include "ItemTestScenes.h"
+
 static int g_failures = 0;
 static int g_checks = 0;
 
@@ -40,30 +42,14 @@ static void Check(bool condition, const std::string& what)
 	}
 }
 
-// Two players on nothing, standing still, and a Chest in front of them
+// Two players on nothing, standing still, and a Chest of 3 batteries in front of them
 static SceneManagement::Scene* ItemScene()
 {
-	SceneManagement::Scene* scene = SceneManagement::Scene_new();
-	scene->SetSpawnPoint(Vector3(0, 1, 0));
-	scene->AddPlayer(1);
-	scene->ForEachPlayer([](int, Player& p) { p.rigidBody3D.SetGravity(0, 0, 0); p.rigidBody3D.SyncBroadPhaseBox(); });
-
-	InteractableObject chest(INTERACT_CHEST, 0, 0);
-	chest.name = "Chest";
-	chest.items.Add(Sim::ITEM_BATTERY, 3);
-	chest.rigidBody3D.Teleport(Vector3(0, 1, 4));
-	chest.rigidBody3D.isStatic = true;
-	scene->gameMap.SpawnInteractable(chest);
-
-	scene->OnWorldLoaded();
+	SceneManagement::Scene* scene = ChestRoom(Sim::ITEM_BATTERY, 3);
+	Player* second = scene->AddPlayer(1);
+	second->rigidBody3D.SetGravity(0, 0, 0);
+	second->rigidBody3D.SyncBroadPhaseBox();
 	return scene;
-}
-
-static int DroppedCount(SceneManagement::Scene& scene)
-{
-	int count = 0;
-	scene.gameMap.ForEachInteractable([&](const InteractableObject& o) { if (scene.IsDroppedItem(o) && !o.pendingDestroy) { ++count; } });
-	return count;
 }
 
 static void TestInventoryStacks()
@@ -88,6 +74,23 @@ static void TestInventoryStacks()
 	loaded.SetStacks({ { Sim::ITEM_COIN, 50 }, { 999, 1 }, { Sim::ITEM_KEY, 0 }, { Sim::ITEM_KEY, 7 } });
 	Check(loaded.StackCount() == 2 && loaded.Count(Sim::ITEM_COIN) == 50 && loaded.Count(Sim::ITEM_KEY) == 1,
 		"SetStacks drops unknown items and empty stacks, and cuts a stack to its maxStack");
+
+	// Transfer: as much as one holds and the other has room for
+	Sim::Inventory from(2), to(1);
+	from.Add(Sim::ITEM_BATTERY, 14);
+	to.Add(Sim::ITEM_BATTERY, 7);
+	Check(Sim::Transfer(from, to, Sim::ITEM_BATTERY, 9) == 3 && from.Count(Sim::ITEM_BATTERY) == 11 && to.Count(Sim::ITEM_BATTERY) == 10,
+		"Transfer moves only what the other side has room for");
+	Check(Sim::Transfer(from, to, Sim::ITEM_COIN, 5) == 0 && Sim::Transfer(from, to, Sim::ITEM_BATTERY, 0) == 0, "and nothing that isn't held, or none");
+
+	// TrySwap: whole or not at all; what is given makes room for what comes back
+	Sim::Inventory a(1), b(1);
+	a.Add(Sim::ITEM_KEY, 1);
+	b.Add(Sim::ITEM_COIN, 30);
+	Check(Sim::TrySwap(a, { { Sim::ITEM_KEY, 1 } }, b, { { Sim::ITEM_COIN, 30 } }) && a.Count(Sim::ITEM_COIN) == 30 && b.Has(Sim::ITEM_KEY),
+		"a swap between two full one-stack inventories fits: each stack leaves before the other arrives");
+	const Sim::Inventory before = a;
+	Check(!Sim::TrySwap(a, { { Sim::ITEM_COIN, 31 } }, b, {}) && a == before, "a swap of more than is held changes nothing");
 }
 
 static void TestArtifactIsAnItem()
@@ -97,20 +100,24 @@ static void TestArtifactIsAnItem()
 	Player& player = *scene->PlayerInSlot(0);
 
 	Check(scene->GiveArtifact(player, 1) && player.inventory.Has(Sim::ITEM_ARTIFACT_1), "an Unlock of tier 1 gives Artifact II");
-	Check(player.artifact.has_value() && player.artifactUnlocked == 1, "and the player holds it, at tier 1");
+	Check(player.ArtifactTier() == 1, "and the player's tier is 1");
+	player.UpdateArtifact(*scene, 0.0f);
+	Check(player.artifact.has_value(), "which it holds once its artifact is updated");
 
 	Check(scene->GiveArtifact(player, 3) && player.inventory.Has(Sim::ITEM_ARTIFACT_3), "tier 3 gives Artifact IV");
 	Check(!player.inventory.Has(Sim::ITEM_ARTIFACT_1) && player.inventory.StackCount() == 1, "in place of Artifact II");
-	Check(player.artifactUnlocked == 3, "and the tier follows");
-	Check(scene->GiveArtifact(player, 0) && player.inventory.Has(Sim::ITEM_ARTIFACT_3) && player.artifactUnlocked == 3, "a lower Unlock changes nothing");
+	Check(player.ArtifactTier() == 3, "and the tier follows");
+	Check(scene->GiveArtifact(player, 0) && player.inventory.Has(Sim::ITEM_ARTIFACT_3) && player.ArtifactTier() == 3, "a lower Unlock changes nothing");
 
 	InteractableObject* dropped = scene->DropItem(0, Sim::ITEM_ARTIFACT_3, 1);
-	Check(dropped != nullptr && scene->IsDroppedItem(*dropped) && dropped->ItemId() == Sim::ITEM_ARTIFACT_3, "dropping it lays Artifact IV in the world");
-	Check(!player.artifact.has_value() && player.artifactUnlocked == -1, "and the player no longer holds it, nor its tier");
+	Check(dropped != nullptr && dropped->dropped && dropped->ItemId() == Sim::ITEM_ARTIFACT_3, "dropping it lays Artifact IV in the world");
+	Check(player.ArtifactTier() == -1, "and the player no longer has its tier");
+	player.UpdateArtifact(*scene, 0.0f);
+	Check(!player.artifact.has_value() && player.artifactMode == 0, "nor holds it");
 
 	Player& other = *scene->PlayerInSlot(1);
 	Check(dropped != nullptr && scene->PickUpItem(other, *dropped) == 1, "the other player picks it up");
-	Check(other.artifact.has_value() && other.artifactUnlocked == 3, "and holds it at tier 3");
+	Check(other.ArtifactTier() == 3, "and holds it at tier 3");
 	Check(dropped != nullptr && dropped->pendingDestroy, "and it leaves the world at the end of the frame");
 
 	// No room: a full inventory keeps its stacks and the pickup stays
@@ -135,7 +142,12 @@ static void TestDrops()
 	InteractableObject* laid = scene->DropItem(0, Sim::ITEM_BATTERY, 4);
 	Check(laid != nullptr && laid->ItemCount() == 4 && player.inventory.Count(Sim::ITEM_BATTERY) == 11, "4 batteries dropped, 11 kept");
 	Check(laid != nullptr && laid->getPosition().z > player.getPosition().z, "in front of the player");
-	Check(DroppedCount(*scene) == 1, "the world holds one dropped Item");
+	Check(scene->DroppedItemCount() == 1, "the world holds one dropped Item");
+
+	// An Item placed after the World save loaded (the World Editor) is no drop
+	InteractableObject placed(INTERACT_ITEM, Sim::ITEM_COIN, 5);
+	const InteractableObject* spawned = scene->gameMap.SpawnInteractable(placed);
+	Check(spawned != nullptr && !spawned->dropped && scene->DroppedItemCount() == 1, "an Item placed by hand doesn't count against the drop limit");
 
 	// Picked up by a player with room for only some of them
 	Player& other = *scene->PlayerInSlot(1);
@@ -153,7 +165,7 @@ static void TestChests()
 	SceneManagement::Scene* scene = ItemScene();
 	Player& player = *scene->PlayerInSlot(0);
 	InteractableObject* chest = scene->ChestAt(0);
-	Check(chest != nullptr && scene->chests.size() == 1, "the scene lists its Chest");
+	Check(chest != nullptr && scene->chests.Count() == 1, "the scene lists its Chest");
 	if (chest == nullptr) { SceneManagement::Scene_delete(scene); return; }
 
 	player.rigidBody3D.Teleport(Vector3(0, 1, 40));
@@ -202,8 +214,10 @@ static void TestTrades()
 	Check(!scene->AskTrade(0, 0) && !scene->AskTrade(0, 7), "a Slot can't ask itself or an empty Slot");
 
 	Check(scene->AskTrade(0, 1) && !scene->TradeOpen(0), "Slot 0 asks Slot 1; the Trade isn't open yet");
+	Check(scene->TradeAskWaiting(0, 1) && scene->TradeAskFrom(1) == 0 && scene->TradeAskFrom(0) == -1, "Slot 1 sees Slot 0's ask waiting");
 	Check(a.trade.Offered(Sim::ITEM_BATTERY) == 2, "the offer made before asking stands");
 	Check(scene->AskTrade(1, 0) && scene->TradeOpen(0) && scene->TradeOpen(1), "Slot 1 asks back and it opens for both");
+	Check(!scene->TradeAskWaiting(0, 1) && scene->TradeAskFrom(1) == -1, "and the ask is answered");
 	Check(a.trade.Offered(Sim::ITEM_BATTERY) == 2, "and still stands once it opens");
 
 	Check(scene->SetTradeOffer(0, Sim::ITEM_BATTERY, 99) && a.trade.Offered(Sim::ITEM_BATTERY) == 6, "an offer is cut to what is carried");
@@ -265,14 +279,14 @@ static void TestLeavingDropsEverything()
 	const Vector3 stood = leaver.getPosition();
 
 	Check(scene->DropEverything(1) == 4, "four stacks are laid");
-	Check(leaver.inventory.Empty() && !leaver.artifact.has_value(), "nothing is left carried");
+	Check(leaver.inventory.Empty() && leaver.ArtifactTier() == -1, "nothing is left carried");
 	Check(scene->PlayerInSlot(0)->trade.partner == -1, "the Trade with them is over");
 
 	int batteries = 0, coins = 0, artifacts = 0;
 	bool allNear = true, apart = true;
 	std::vector<Vector3> spots;
 	scene->gameMap.ForEachInteractable([&](const InteractableObject& o) {
-		if (!scene->IsDroppedItem(o)) { return; }
+		if (!o.dropped) { return; }
 		if (o.ItemId() == Sim::ITEM_BATTERY) { batteries += o.ItemCount(); }
 		if (o.ItemId() == Sim::ITEM_COIN) { coins += o.ItemCount(); }
 		if (o.ItemId() == Sim::ITEM_ARTIFACT_1) { ++artifacts; }
@@ -316,7 +330,7 @@ static void TestFullWipe()
 	scene->OpenChest(0, 0);
 
 	scene->FullWipe();
-	Check(a.inventory.Empty() && !a.artifact.has_value() && a.artifactUnlocked == -1, "the inventory and the artifact are gone");
+	Check(a.inventory.Empty() && a.ArtifactTier() == -1 && a.artifactMode == 0, "the inventory and the artifact are gone");
 	Check(a.trade.partner == -1 && scene->PlayerInSlot(1)->trade.partner == -1, "the Trade is over");
 	Check(a.openChest == -1, "the Chest is closed");
 

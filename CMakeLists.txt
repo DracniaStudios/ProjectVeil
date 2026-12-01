@@ -140,6 +140,7 @@ endif()
 set(VEIL_SIM_SOURCES
 	"${CMAKE_CURRENT_SOURCE_DIR}/src/sim/ServerWorld.cpp"
 	"${CMAKE_CURRENT_SOURCE_DIR}/src/sim/StationTable.cpp"
+	"${CMAKE_CURRENT_SOURCE_DIR}/src/sim/ChestTable.cpp"
 	"${CMAKE_CURRENT_SOURCE_DIR}/src/sim/Presentation.cpp"
 	"${CMAKE_CURRENT_SOURCE_DIR}/src/sim/Worlds.cpp"
 	"${CMAKE_CURRENT_SOURCE_DIR}/src/sim/Items.cpp"

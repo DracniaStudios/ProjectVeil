@@ -157,7 +157,7 @@ static void TestQuittingTheMiniGameStopsTheHum()
 	std::printf("quitting the minigame frees the station\n");
 	SceneManagement::Scene* scene = MakeScene();
 	scene->AddPlayer(0);
-	scene->PlayerInSlot(0)->artifactUnlocked = MINI_GAME_RO_SHAM_BOO_ID;
+	scene->PlayerInSlot(0)->inventory.Add(Sim::ArtifactItemForTier(MINI_GAME_RO_SHAM_BOO_ID), 1);
 	InteractableObject* station = AddStation(scene, Vector3{ 0, 0, 0 });
 
 	// Claimed and granted: the server's StationTable holds it, and the client's
@@ -208,7 +208,7 @@ static void TestInteractingWithAStationIsTampering()
 	std::printf("working a station emits a tamper noise\n");
 	SceneManagement::Scene* scene = MakeScene();
 	scene->AddPlayer(0);
-	scene->PlayerInSlot(0)->artifactUnlocked = MINI_GAME_RO_SHAM_BOO_ID;   // everything unlocked
+	scene->PlayerInSlot(0)->inventory.Add(Sim::ArtifactItemForTier(MINI_GAME_RO_SHAM_BOO_ID), 1);   // everything unlocked
 
 	InteractableObject* station = AddStation(scene, Vector3{ 3, 0, -4 });
 	station->onInteract(*scene, *scene->PlayerInSlot(0));
@@ -230,7 +230,7 @@ static void TestLockedStationStillMakesNoise()
 	std::printf("a failed attempt is still audible\n");
 	SceneManagement::Scene* scene = MakeScene();
 	scene->AddPlayer(0);
-	scene->PlayerInSlot(0)->artifactUnlocked = MINI_GAME_FLAPPY_BIRD_ID;
+	scene->PlayerInSlot(0)->inventory.Add(Sim::ArtifactItemForTier(MINI_GAME_FLAPPY_BIRD_ID), 1);
 
 	// A variation the player has not unlocked: ActivateMiniGame bails before
 	// starting anything. Rattling a station you cannot open is still

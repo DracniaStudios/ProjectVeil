@@ -196,7 +196,7 @@ namespace Client {
 			int chestsInMap = 0;
 			sessionScene->gameMap.ForEachInteractable([&](InteractableObject& o) {
 				if (o.interactType == INTERACT_MINIGAME) { ++stationsInMap; }
-				if (o.interactType == INTERACT_UNLOCK || o.interactType == INTERACT_ITEM) { ++pickupsInMap; }
+				if (o.IsPickup()) { ++pickupsInMap; }
 				if (o.interactType == INTERACT_CHEST) { ++chestsInMap; }
 			});
 			if (stationsInMap > Net::kMaxStations) { Fail("the World save has " + std::to_string(stationsInMap) + " Task stations; the protocol carries " + std::to_string(Net::kMaxStations)); return; }

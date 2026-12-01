@@ -69,6 +69,14 @@ namespace SceneManagement {
 		players[slot].reset();
 	}
 
+	void Scene::PlayerLeaves(int slot)
+	{
+		ReleaseStationsHeldBy(slot, true);
+		if (slot == 0) { return; }
+		DropEverything(slot);
+		RemovePlayer(slot);
+	}
+
 	Player* Scene::FindPlayer(std::uint64_t id) const
 	{
 		const int slot = Sim::SlotForPlayerId(id);
@@ -226,12 +234,9 @@ namespace SceneManagement {
 		if (player == nullptr) { return; }
 
 		// Everything carried came from the world, which comes back as authored, so
-		// it goes: the inventory, the artifact it held, any Trade and open Chest
-		CancelTrade(slot);
-		player->trade.Clear();
-		player->inventory.Clear();
-		player->openChest = -1;
-		player->ClearArtifact();
+		// it goes: the inventory and the artifact with it, any Trade and open Chest
+		ClearItems(slot);
+		player->artifactMode = 0;
 
 		player->onEnable(); // full health and stamina, fresh buffs
 		player->isEnabled = true;
@@ -342,24 +347,9 @@ namespace SceneManagement {
 		}
 		stations.WriteToMap(gameMap);
 
-		pickups.clear();
-		chests.clear();
-		gameMap.ForEachInteractable([&](const InteractableObject& object) {
-			if (object.interactType == INTERACT_UNLOCK || object.interactType == INTERACT_ITEM) { pickups.push_back(object.id); }
-			if (object.interactType == INTERACT_CHEST) { chests.push_back(object.id); }
-		});
-		std::sort(pickups.begin(), pickups.end());
-		std::sort(chests.begin(), chests.end());
-		if (static_cast<int>(pickups.size()) > Net::kMaxPickups)
+		if (!chests.Build(gameMap))
 		{
-			std::cerr << "[Scene] The World save has " << pickups.size() << " pickups; a joined client only sees the first "
-				<< Net::kMaxPickups << " taken\n";
-			pickups.resize(static_cast<std::size_t>(Net::kMaxPickups));
-		}
-		if (static_cast<int>(chests.size()) > Net::kMaxChests)
-		{
-			std::cerr << "[Scene] The World save has " << chests.size() << " Chests; only the first " << Net::kMaxChests << " open\n";
-			chests.resize(static_cast<std::size_t>(Net::kMaxChests));
+			std::cerr << "[Scene] The World save has more Chests than the protocol carries; only the first " << Net::kMaxChests << " open\n";
 		}
 
 		contentHash = World::ContentHash(*this);
@@ -422,7 +412,7 @@ namespace SceneManagement {
 		if (Vector2Distance(Vector2{ a.x, a.z }, Vector2{ b.x, b.z }) > kClaimReach) { return deny("too far away"); }
 
 		// The unlock gate, on the server: the artifact tier must reach the game
-		if (player->artifactUnlocked < entry.game) { return deny("MiniGame not unlocked"); }
+		if (player->ArtifactTier() < entry.game) { return deny("MiniGame not unlocked"); }
 
 		entry.holder = slot;
 		entry.grantedTick = simTick;

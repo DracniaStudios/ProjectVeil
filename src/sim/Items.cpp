@@ -98,6 +98,34 @@ namespace Sim {
 		}
 	}
 
+	int Transfer(Inventory& from, Inventory& to, int item, int count)
+	{
+		if (!IsValidItem(item) || count <= 0) { return 0; }
+		const int moved = to.RoomFor(item, std::min(count, from.Count(item)));
+		if (moved <= 0) { return 0; }
+		from.Remove(item, moved);
+		to.Add(item, moved);
+		return moved;
+	}
+
+	bool TrySwap(Inventory& a, const std::vector<ItemStack>& aGives, Inventory& b, const std::vector<ItemStack>& bGives)
+	{
+		// Everything given leaves before anything arrives, so a stack given away
+		// makes room for one received
+		Inventory aAfter = a;
+		Inventory bAfter = b;
+		bool fits = true;
+		for (const ItemStack& stack : aGives) { fits = fits && aAfter.Remove(stack.item, stack.count) == stack.count; }
+		for (const ItemStack& stack : bGives) { fits = fits && bAfter.Remove(stack.item, stack.count) == stack.count; }
+		for (const ItemStack& stack : bGives) { fits = fits && aAfter.Add(stack.item, stack.count) == 0; }
+		for (const ItemStack& stack : aGives) { fits = fits && bAfter.Add(stack.item, stack.count) == 0; }
+		if (!fits) { return false; }
+
+		a = std::move(aAfter);
+		b = std::move(bAfter);
+		return true;
+	}
+
 	int TradeState::Offered(int item) const
 	{
 		for (const ItemStack& stack : offer) { if (stack.item == item) { return stack.count; } }

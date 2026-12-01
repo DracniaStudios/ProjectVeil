@@ -172,11 +172,8 @@ static void TestRoundTrips()
 	snapshot.stationCount = 10;
 	snapshot.stations[4] = { true, -1 };
 	snapshot.stations[5] = { false, 3 };
-	snapshot.players[1].hasArtifact = true;
-	snapshot.players[1].artifactTier = 3;
+	snapshot.players[0].artifactMode = 4;
 	snapshot.players[1].artifactMode = -1;
-	snapshot.pickupCount = 3;
-	snapshot.pickupTaken[1] = true;
 	const bool snapOk = RoundTrip(snapshot, out);
 	Check(snapOk, "Snapshot");
 	if (snapOk)
@@ -186,15 +183,14 @@ static void TestRoundTrips()
 		Check(s.players[1].slot == 3 && s.players[1].x == -4.0f && s.players[1].crouching && s.players[0].flashlight, "its players survive");
 		Check(s.hasStalker && s.stalker.state == 2 && s.stalker.gait == StalkerGait::Sprint && s.stalker.yaw == 3.1f, "its stalker survives");
 		Check(s.stations[4].completed && s.stations[4].holder == -1 && s.stations[5].holder == 3 && !s.stations[0].completed, "its stations survive, in table order");
-		Check(!s.players[0].hasArtifact && s.players[1].hasArtifact && s.players[1].artifactTier == 3 && s.players[1].artifactMode == -1, "its artifacts survive");
-		Check(s.pickupCount == 3 && !s.pickupTaken[0] && s.pickupTaken[1] && !s.pickupTaken[2], "its taken pickups survive, in list order");
+		Check(s.players[0].artifactMode == 4 && s.players[1].artifactMode == -1, "its artifact modes survive");
 	}
 
-	// An artifact tier no MiniGame has is refused before it is sent
-	SnapshotMsg badTier = snapshot;
-	badTier.players[1].artifactTier = kArtifactTierCount;
+	// An artifact mode no MiniGame has is refused before it is sent
+	SnapshotMsg badMode = snapshot;
+	badMode.players[1].artifactMode = Sim::kArtifactTiers;
 	Encoder badEncoder;
-	Check(badEncoder.Encode(badTier, StationLimits()).empty(), "a Snapshot with an artifact tier out of range is refused");
+	Check(badEncoder.Encode(badMode, StationLimits()).empty(), "a Snapshot with an artifact mode out of range is refused");
 
 	Check(RoundTrip(StationRequestMsg{ StationAction::Complete, 9 }, out) && std::get<StationRequestMsg>(out).action == StationAction::Complete && std::get<StationRequestMsg>(out).stationIndex == 9, "StationRequest");
 	Check(RoundTrip(StationEventMsg{ Sim::StationEventKind::Denied, 0, 15 }, out) && std::get<StationEventMsg>(out).kind == Sim::StationEventKind::Denied && std::get<StationEventMsg>(out).slot == 15, "StationEvent");
@@ -220,6 +216,9 @@ static void TestRoundTrips()
 	items.chestCount = 3;
 	items.chests[2].count = 1;
 	items.chests[2].stacks[0] = { Sim::ITEM_COIN, 99 };
+	items.pickupCount = 2;
+	items.pickups[0] = { 311u, 1 };
+	items.pickups[1] = { 77u, 6 };
 	items.dropCount = 1;
 	items.drops[0] = { 4242u, Sim::ITEM_KEY, 1, 1.5f, 0.25f, -3.0f };
 	const bool itemsOk = RoundTrip(items, out);
@@ -228,6 +227,7 @@ static void TestRoundTrips()
 		&& got->players[0].tradePartner == 1 && got->players[0].tradeAccepted && got->players[0].offer.stacks[0].count == 10
 		&& got->players[1].tradePartner == -1 && got->players[1].openChest == 2, "ItemState players");
 	Check(got != nullptr && got->chestCount == 3 && got->chests[2].stacks[0].count == 99 && got->chests[0].count == 0, "ItemState Chests");
+	Check(got != nullptr && got->pickupCount == 2 && got->pickups[0].id == 311u && got->pickups[1].id == 77u && got->pickups[1].count == 6, "ItemState pickups");
 	Check(got != nullptr && got->dropCount == 1 && got->drops[0].id == 4242u && got->drops[0].item == Sim::ITEM_KEY && got->drops[0].z == -3.0f, "ItemState drops");
 
 	// Out of range is refused before it is written
@@ -235,6 +235,9 @@ static void TestRoundTrips()
 	ItemStateMsg bad = items;
 	bad.players[0].inventory.stacks[1].count = Sim::kMaxStackSize + 1;
 	Check(encoder.Encode(bad, StationLimits()).empty(), "an ItemState stack over the wire's limit isn't encoded");
+	ItemStateMsg emptyPickup = items;
+	emptyPickup.pickups[0].count = 0;
+	Check(encoder.Encode(emptyPickup, StationLimits()).empty(), "nor a pickup holding nothing");
 	Check(encoder.Encode(ItemRequestMsg{ Sim::ItemAction::Drop, Sim::ITEM_COUNT, 1, 0 }, StationLimits()).empty(), "an ItemRequest for no item isn't encoded");
 }
 

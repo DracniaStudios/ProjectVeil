@@ -68,12 +68,15 @@ void UpdateActions(Player* player, SceneManagement::Scene& scene, const Sim::Pla
 
 void updateArtifact(Player* player, SceneManagement::Scene& scene, const Sim::PlayerCommand& command, float deltaTime) {
 
-	// Artifact Actions
-	player->artifactMode += Sim::HasButton(command, Sim::BUTTON_ARTIFACT_R) ? 1
-		: Sim::HasButton(command, Sim::BUTTON_ARTIFACT_L) ? -1
-		: 0;
-	player->artifactMode = static_cast<int>(Clamp(static_cast<float>(player->artifactMode), -1, player->artifactUnlocked));
-	
+	// Artifact Actions: only a held artifact turns. UpdateArtifact keeps the mode
+	// within the tier.
+	if (player->ArtifactTier() >= 0)
+	{
+		player->artifactMode += Sim::HasButton(command, Sim::BUTTON_ARTIFACT_R) ? 1
+			: Sim::HasButton(command, Sim::BUTTON_ARTIFACT_L) ? -1
+			: 0;
+	}
+
 	/*
 	// A Practice run: the game's buff, but no station completed and no Target toggled
 	if (!scene.miniGameSession.IsRunning() && Sim::HasButton(command, Sim::BUTTON_ARTIFACT))
@@ -87,9 +90,25 @@ void updateArtifact(Player* player, SceneManagement::Scene& scene, const Sim::Pl
 
 #pragma endregion
 
-void Player::HoldArtifact(int tier)
+int Player::ArtifactTier() const
 {
-	artifactUnlocked = tier;
+	for (int tier = Sim::kArtifactTiers - 1; tier >= 0; --tier)
+	{
+		if (inventory.Has(Sim::ArtifactItemForTier(tier))) { return tier; }
+	}
+	return -1;
+}
+
+void Player::UpdateArtifact(SceneManagement::Scene& scene, float deltaTime)
+{
+	const int tier = ArtifactTier();
+	if (tier < 0)
+	{
+		artifact.reset();
+		heldArtifactTier = -1;
+		artifactMode = 0;
+		return;
+	}
 
 	if (!artifact)
 	{
@@ -102,39 +121,16 @@ void Player::HoldArtifact(int tier)
 		artifact->rigidBody3D.angularVelocity = Vector3(0.0f, 1.0f, 0.0f);
 		artifact->rigidBody3D.lockAngularVelocity = true;
 		artifact->defaultSound = "Artifact_Load_Up";
+		heldArtifactTier = -1;
 	}
 
-	// The model follows the tier
-	artifact->setModel("RubixCube" + std::to_string(tier));
-}
-
-void Player::ClearArtifact()
-{
-	artifact.reset();
-	artifactUnlocked = -1;
-	artifactMode = 0;
-}
-
-void Player::SyncArtifactFromInventory()
-{
-	int tier = -1;
-	for (int t = Sim::kArtifactTiers - 1; t >= 0; --t)
+	// The model is the tier's Artifact Item's
+	if (heldArtifactTier != tier)
 	{
-		if (inventory.Has(Sim::ArtifactItemForTier(t))) { tier = t; break; }
+		artifact->setModel(Sim::GetItemDef(Sim::ArtifactItemForTier(tier)).model);
+		heldArtifactTier = tier;
 	}
-
-	if (tier < 0)
-	{
-		if (artifact || artifactUnlocked != -1) { ClearArtifact(); }
-		return;
-	}
-	if (!artifact || artifactUnlocked != tier) { HoldArtifact(tier); }
 	artifactMode = std::clamp(artifactMode, -1, tier);
-}
-
-void Player::UpdateArtifact(SceneManagement::Scene& scene, float deltaTime)
-{
-	if (!artifact) { return; }
 
 	// In front of the eye and to the left
 	const Vector3 offset = Vector3Add(camera.forward, rigidBody3D.left);
@@ -193,16 +189,7 @@ static void EmitFootsteps(Player* player, SceneManagement::Scene& scene, float d
 
 void Player::ApplyLook(float yawDelta, float pitchDelta)
 {
-	// Never trust the size of a turn: a NaN or a huge delta would leave the
-	// player looking nowhere (rule P-6 clamps every delta to a half turn).
-	constexpr float kHalfTurn = 3.14159265358979323846f;
-	const auto clampDelta = [](float delta) {
-		if (!std::isfinite(delta)) { return 0.0f; }
-		return Clamp(delta, -kHalfTurn, kHalfTurn);
-	};
-
-	lookYaw = std::remainder(lookYaw + clampDelta(yawDelta), 2.0f * kHalfTurn);
-	lookPitch = Clamp(lookPitch + clampDelta(pitchDelta), -kPitchLimit, kPitchLimit);
+	Sim::TurnLook(lookYaw, lookPitch, yawDelta, pitchDelta);
 	camera.SetLook(lookYaw, lookPitch, rigidBody3D);
 }
 
@@ -245,7 +232,7 @@ void Player::update3D(SceneManagement::Scene& scene, const Sim::PlayerCommand& c
 
 	camera.position = EyePosition();
 
-	if (artifact) { updateArtifact(this, scene, command, deltaTime); }
+	updateArtifact(this, scene, command, deltaTime);
 
 	stamina = Clamp(stamina, 0, getMaxStamina());
 	health = Clamp(health, 0, getMaxHealth());

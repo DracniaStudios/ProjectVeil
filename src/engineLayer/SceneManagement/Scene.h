@@ -19,6 +19,7 @@
 #include <sim/Rules.h>
 #include <sim/GameEvents.h>
 #include <sim/StationTable.h>
+#include <sim/ChestTable.h>
 #include <sim/Items.h>
 
 #include <array>
@@ -105,8 +106,14 @@ namespace SceneManagement {
 		// Slot outside 0..kMaxPlayers-1.
 		Player* AddPlayer(int slot);
 
-		// Frees a Slot's player, with the artifact it carries. Nothing for an empty Slot.
+		// Frees a Slot's player, with the artifact it carries, and ends any Trade
+		// with it. Nothing for an empty Slot.
 		void RemovePlayer(int slot);
+
+		// A connection's player leaves the server: the station it held is free
+		// again (S-4), what it carried lies on the floor (DropEverything), and its
+		// Slot empties. Slot 0 is the scene's own player and stays, items and all.
+		void PlayerLeaves(int slot);
 
 		// The player in a Slot, or nullptr
 		Player* PlayerInSlot(int slot) const { return Sim::IsValidSlot(slot) ? players[slot].get() : nullptr; }
@@ -156,17 +163,12 @@ namespace SceneManagement {
 		// The World save's content hash (World::ContentHash), taken as it loads
 		std::uint64_t contentHash = 0;
 
-		// The World save's pickups, Unlock and Item, sorted by id: the same list on
-		// Host and client, so a Snapshot says which are taken by their place in it.
-		// At most Net::kMaxPickups; a Full wipe brings them back under the same ids.
-		std::vector<std::uint64_t> pickups;
+		// The World save's Chests, the same table on Host and client, so item state
+		// names a Chest by its index in it
+		Sim::ChestTable chests;
 
-		// The World save's Chests, sorted by id: the same list on Host and client,
-		// so item state names a Chest by its place in it. At most Net::kMaxChests.
-		std::vector<std::uint64_t> chests;
-
-		// Builds the StationTable, the pickup and Chest lists and the content hash
-		// from the World save just loaded. Called by SaveSystem::LoadWorld.
+		// Builds the StationTable, the ChestTable and the content hash from the
+		// World save just loaded. Called by SaveSystem::LoadWorld.
 		void OnWorldLoaded();
 
 		// The table index of a station id, or -1. A station the table doesn't know
@@ -197,9 +199,9 @@ namespace SceneManagement {
 		// How close a player must stand to an open Chest to use it
 		static constexpr float kChestReach = 6.0f;
 
-		// Puts the Artifact of this tier, or of the player's own tier if higher,
-		// in the inventory, taking out any lower one. False, with nothing changed,
-		// when the inventory has no room for it.
+		// Puts the Artifact of this tier, or of the player's own ArtifactTier() if
+		// higher, in the inventory, taking out any lower one. False, with nothing
+		// changed, when the inventory has no room for it.
 		bool GiveArtifact(Player& player, int tier);
 
 		// Takes as much of an Item lying in the world as the inventory has room
@@ -214,23 +216,19 @@ namespace SceneManagement {
 		// Returns the Item laid.
 		InteractableObject* DropItem(int slot, int item, int count);
 
-		// Lays every stack a Slot carries on the floor around its player and empties
-		// the inventory, for a player leaving the server. Returns the stacks laid;
-		// any past Net::kMaxDrops are lost.
+		// Lays every stack a Slot carries on the floor around its player and clears
+		// its items (ClearItems), for a player leaving the server. Returns the
+		// stacks laid; any past Net::kMaxDrops are lost.
 		int DropEverything(int slot);
 
-		// Dropped Items lying in the world right now
+		// Empties a Slot's inventory and its Trade offer, ends its Trade and closes
+		// its Chest. The held artifact goes with the inventory.
+		void ClearItems(int slot);
+
+		// Dropped Items (InteractableObject::dropped) lying in the world right now
 		int DroppedItemCount() const;
 
-		// A dropped Item as it lies at `at`: its model, colour and size. The server
-		// spawns it; a joined client restores it under the server's id.
-		static InteractableObject MakeDroppedItem(int item, int count, Vector3 at);
-
-		// An Item lying in the world that a player dropped, not one the World save
-		// placed. Remote clients are told about these by the item state.
-		bool IsDroppedItem(const InteractableObject& object) const;
-
-		// A Chest's place in `chests`, or -1. A Chest the list doesn't know yet
+		// A Chest's index in `chests`, or -1. A Chest the table doesn't know yet
 		// (placed in the World Editor) rebuilds it.
 		int ChestIndexOf(std::uint64_t chestId);
 		InteractableObject* ChestAt(int index);
@@ -266,6 +264,12 @@ namespace SceneManagement {
 
 		// Whether a Slot's Trade is open: it and its partner asked each other
 		bool TradeOpen(int slot) const;
+
+		// Whether `asker` asked `asked` to trade and is still waiting for the answer
+		bool TradeAskWaiting(int asker, int asked) const;
+
+		// The first Slot, in Slot order, waiting on an answer from this one, or -1
+		int TradeAskFrom(int slot) const;
 
 		// What a connection asked of items, from that connection's Slot
 		void HandleItemRequest(int slot, const Sim::ItemRequest& request);

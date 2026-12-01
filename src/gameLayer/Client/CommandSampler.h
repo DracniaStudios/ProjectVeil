@@ -33,8 +33,8 @@ namespace Client {
 		// Radians per mouse pixel. Negative so moving the mouse right turns right.
 		static constexpr float kLookSensitivity = -0.003f;
 
-		// The pitch limit, either way, in radians. Keeps the view off the poles.
-		static constexpr float kPitchLimit = 1.5f;
+		// The pitch limit, either way, in radians: the simulation's (Sim::TurnLook)
+		static constexpr float kPitchLimit = Sim::kPitchLimit;
 
 		/**
 		 * The local player's look as the simulation last left it. Set every frame

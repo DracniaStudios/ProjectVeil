@@ -55,7 +55,7 @@ void WorldEditor::ShowPlayerData(Player* player)
 	ImGui::Text("Life Span: %f", player->lifeSpan);
 	ImGui::Text("Life End: %f", player->deathSpan);
 	ImGui::InputInt("Artifact Mode: %d", &player->artifactMode);
-	ImGui::InputInt("Artifact Unlocked: %d", &player->artifactUnlocked);
+	ImGui::Text("Artifact Tier: %d (the highest Artifact carried; Give one below)", player->ArtifactTier());
 	ImGui::Spacing();
 
 	/// The inventory, and a way to fill it for testing Trades and Chests
@@ -66,25 +66,14 @@ void WorldEditor::ShowPlayerData(Player* player)
 	{
 		static int giveItem = Sim::ITEM_BATTERY;
 		static int giveCount = 1;
-		if (ImGui::BeginCombo("Give Item", Sim::ItemName(giveItem))) {
-			for (int item = 0; item < Sim::ITEM_COUNT; ++item) {
-				if (ImGui::Selectable(Sim::ItemName(item), item == giveItem)) { giveItem = item; }
-			}
-			ImGui::EndCombo();
-		}
+		ItemCombo("Give Item", giveItem);
 		ImGui::InputInt("Give Count", &giveCount);
 		giveCount = giveCount < 1 ? 1 : giveCount;
 		// The server's player in single-player and on the Host; a joined client's
-		// copy is overwritten by the next item state
-		if (ImGui::Button("Give")) {
-			player->inventory.Add(giveItem, giveCount);
-			player->SyncArtifactFromInventory();
-		}
+		// copy is overwritten by the next item state. The held artifact follows.
+		if (ImGui::Button("Give")) { player->inventory.Add(giveItem, giveCount); }
 		ImGui::SameLine();
-		if (ImGui::Button("Empty Inventory")) {
-			player->inventory.Clear();
-			player->SyncArtifactFromInventory();
-		}
+		if (ImGui::Button("Empty Inventory")) { player->inventory.Clear(); }
 	}
 	ImGui::Spacing();
 

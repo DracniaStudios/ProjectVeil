@@ -18,6 +18,10 @@
 // v3: Items (CONTEXT.md). ItemRequest asks the server to drop, move between a
 // Chest and the inventory, or trade; ItemState carries every player's
 // inventory and Trade, every Chest and every dropped Item, whole each time.
+//
+// v4: the artifact is the inventory's (Player::ArtifactTier), so a Snapshot
+// carries only its mode; the World save's pickups still lying in the world
+// travel in ItemState, by id and count, beside the dropped Items.
 
 #include <sim/GameEvents.h>
 #include <sim/Items.h>
@@ -34,7 +38,7 @@
 
 namespace Net {
 
-	inline constexpr std::uint16_t kProtocolVersion = 3;
+	inline constexpr std::uint16_t kProtocolVersion = 4;
 	inline constexpr std::uint16_t kDefaultPort     = 7777;
 	inline constexpr int           kSnapshotRateHz  = 30;
 
@@ -44,8 +48,7 @@ namespace Net {
 	inline constexpr int kMaxNameBytes         = 24;   // printable ASCII (P-9)
 	inline constexpr int kMaxCommandsPerMessage = 3;   // the last three, so one lost packet costs nothing
 	inline constexpr int kStalkerStateCount    = 4;    // the locked FSM (Q32)
-	inline constexpr int kArtifactTierCount    = 6;    // one per MiniGame, 0..5
-	inline constexpr int kMaxPickups           = 32;   // Unlock and Item pickups a Snapshot can mark taken
+	inline constexpr int kMaxPickups           = 32;   // the World save's Unlock and Item pickups an ItemState carries
 	inline constexpr int kMaxChests            = 16;   // Chests an ItemState carries
 	inline constexpr int kMaxDrops             = 48;   // dropped Items the world holds at once: room for a leaving player's 12 stacks
 	inline constexpr int kItemStateEveryTicks  = 30;   // ItemState goes out when it changes, and at least this often
@@ -85,11 +88,9 @@ namespace Net {
 		bool  flashlight = false;
 		bool  crouching = false;
 
-		// The artifact, decided by the server's Unlock pickups. Tier and mode are
-		// only sent while it is held.
-		bool  hasArtifact = false;
-		int   artifactTier = 0;  // 0..kArtifactTierCount-1
-		int   artifactMode = 0;  // -1..artifactTier
+		// The MiniGame the artifact is set to, -1..Sim::kArtifactTiers-1. Which
+		// artifact is held follows from the inventory, in ItemState.
+		int   artifactMode = 0;
 	};
 
 	struct SnapshotStalker
@@ -117,11 +118,6 @@ namespace Net {
 		SnapshotStalker stalker = {};
 		int stationCount = 0; // must equal the StationTable's size on both ends
 		std::array<SnapshotStation, kMaxStations> stations = {};
-
-		// The World save's Unlock pickups, in Scene::unlockPickups order: true for
-		// one no longer in the server's world. A receiver applies as many as it has.
-		int pickupCount = 0;
-		std::array<bool, kMaxPickups> pickupTaken = {};
 	};
 
 	struct StationRequestMsg { StationAction action = StationAction::Claim; int stationIndex = 0; };
@@ -155,6 +151,15 @@ namespace Net {
 		StackList<Sim::kTradeSlots> offer; // counts up to kMaxOfferCount; may stand with no partner yet
 	};
 
+	// A pickup the World save placed, still lying in the world. The receiver has
+	// its own copy of it under the same id.
+	struct ItemStatePickup
+	{
+		std::uint32_t id = 0;
+		int count = 1;        // 1..kMaxStackSize: an Item partly picked up holds fewer
+	};
+
+	// An Item a player dropped: the receiver lays it under the same id
 	struct ItemStateDrop
 	{
 		std::uint32_t id = 0; // the server's object id
@@ -169,6 +174,8 @@ namespace Net {
 		std::array<ItemStatePlayer, Sim::kMaxPlayers> players = {};
 		int chestCount = 0; // in Scene::chests order
 		std::array<StackList<Sim::kInventorySlots>, kMaxChests> chests = {};
+		int pickupCount = 0; // a World save pickup not listed is no longer in the world
+		std::array<ItemStatePickup, kMaxPickups> pickups = {};
 		int dropCount = 0;
 		std::array<ItemStateDrop, kMaxDrops> drops = {};
 	};

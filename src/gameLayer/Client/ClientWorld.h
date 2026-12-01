@@ -147,15 +147,15 @@ namespace Client {
 		std::deque<LookStep> unackedLook;
 		static constexpr std::size_t kMaxUnackedLook = 120; // 2 s of commands
 
-		// The server's look plus every unacked turn, clamped as Player::ApplyLook clamps
+		// The server's look plus every unacked turn, each through Sim::TurnLook as the server turns it
 		void ReconcileLook(float serverYaw, float serverPitch, std::uint32_t ackSeq);
 
 		float predictedYaw = 0.0f;
 		float predictedPitch = 0.0f;
 
-		// Remote: which of the scene's pickups this client hid because the server's
-		// world no longer has them, by their place in Scene::pickups
-		std::vector<bool> pickupHidden;
+		// Remote: the World save pickups this client hid because the server's world
+		// no longer has them (ApplyItemState), by id
+		std::vector<std::uint64_t> hiddenPickups;
 
 		// Remote: the newest ItemState, applied to the scene until every player it
 		// names exists here (ApplyItemState)
@@ -163,8 +163,9 @@ namespace Client {
 		bool itemStatePending = false;
 		int itemStatesReceived = 0;
 
-		// Remote: writes the newest ItemState into the scene: inventories, Trades,
-		// open Chests, Chest contents, and dropped Items laid or taken away
+		// Remote: writes the newest ItemState into the scene: inventories (and the
+		// artifacts that follow them), Trades, open Chests, Chest contents, the
+		// World save's pickups hidden or shown, and dropped Items laid or taken away
 		void ApplyItemState(SceneManagement::Scene& scene);
 
 		Net::Encoder encoder;

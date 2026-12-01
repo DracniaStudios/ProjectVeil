@@ -170,20 +170,13 @@ void WorldEditor::ShowPlacementPanel()
 			ImGui::TextDisabled("Toggled when the mini game is won");
 		}
 		else if (stagingInteractType == INTERACT_UNLOCK) {
-			// Feeds player->artifactUnlocked.
+			// The Artifact tier the pickup hands out (Scene::GiveArtifact)
 			ImGui::InputInt("Artifact Tier", &stagingInteractValue);
 		}
 		else if (stagingInteractType == INTERACT_ITEM)
 		{
 			stagingInteractValue = std::clamp(stagingInteractValue, 0, Sim::ITEM_COUNT - 1);
-			if (ImGui::BeginCombo("Item", Sim::ItemName(stagingInteractValue)))
-			{
-				for (int item = 0; item < Sim::ITEM_COUNT; ++item)
-				{
-					if (ImGui::Selectable(Sim::ItemName(item), item == stagingInteractValue)) { stagingInteractValue = item; }
-				}
-				ImGui::EndCombo();
-			}
+			ItemCombo("Item", stagingInteractValue);
 			ImGui::InputInt("Count", &stagingItemCount);
 			stagingItemCount = std::clamp(stagingItemCount, 1, Sim::kMaxStackSize);
 			ImGui::TextDisabled("Picked up with Interact, as much as the inventory has room for");

@@ -105,6 +105,16 @@ namespace Sim {
 		std::vector<ItemStack> stacks;
 	};
 
+	// Moves up to `count` of an item from one inventory to another: as much as
+	// `from` holds and `to` has room for. Returns how many moved.
+	int Transfer(Inventory& from, Inventory& to, int item, int count);
+
+	// Two offers change hands, all or nothing: `a` gives `aGives` to `b`, and `b`
+	// gives `bGives` to `a`. Worked out whole on copies first; false, with neither
+	// inventory changed, when either lacks what it gives or has no room for what
+	// it gets.
+	bool TrySwap(Inventory& a, const std::vector<ItemStack>& aGives, Inventory& b, const std::vector<ItemStack>& bGives);
+
 	/**
 	 * One player's side of a Trade (CONTEXT.md). A player asks a partner; the
 	 * Trade is open once each has asked the other. Each side offers stacks; any

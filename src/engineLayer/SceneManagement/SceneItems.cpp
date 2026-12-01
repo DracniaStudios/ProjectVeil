@@ -1,6 +1,8 @@
 // The Scene's Items: pickups, drops, Chests and Trades (CONTEXT.md). The
 // server's half: every change here runs inside a tick on the server, and a
-// joined client is told the result by the item state (Net::ItemStateMsg).
+// joined client is told the result by the item state (Net::ItemStateMsg). How
+// items move is Sim's (sim/Items.h); this finds the players, Chests and
+// pickups the moves apply to.
 
 #include "Scene.h"
 
@@ -14,13 +16,12 @@ namespace SceneManagement {
 
 	namespace {
 		constexpr float kDropDistance = 1.2f; // in front of the player
-		constexpr float kDropScale = 0.5f;
-		constexpr float kDroppedArtifactScale = 0.75f;
 
 		float PlanarDistance(Vector3 a, Vector3 b) { return Vector2Distance(Vector2{ a.x, a.z }, Vector2{ b.x, b.z }); }
 
 		// What's offered can't be more than what's carried: an offer the inventory
-		// no longer covers shrinks, and both sides' acceptances are taken back
+		// no longer covers shrinks, and both sides' acceptances are taken back. Run
+		// after every change to an inventory.
 		void ClampOffer(Scene& scene, Player& player)
 		{
 			bool changed = false;
@@ -43,19 +44,11 @@ namespace SceneManagement {
 			player.trade.partner = -1;
 			player.trade.accepted = false;
 		}
-
-		// Every change to an inventory ends here: the held artifact follows it,
-		// and so does the Trade offer
-		void InventoryChanged(Scene& scene, Player& player)
-		{
-			player.SyncArtifactFromInventory();
-			ClampOffer(scene, player);
-		}
 	}
 
 	bool Scene::GiveArtifact(Player& player, int tier)
 	{
-		tier = std::clamp(std::max(player.artifactUnlocked, tier), 0, Sim::kArtifactTiers - 1);
+		tier = std::clamp(std::max(player.ArtifactTier(), tier), 0, Sim::kArtifactTiers - 1);
 		const int artifactItem = Sim::ArtifactItemForTier(tier);
 		if (player.inventory.Has(artifactItem)) { return true; }
 
@@ -69,7 +62,7 @@ namespace SceneManagement {
 		}
 
 		player.inventory = upgraded;
-		InventoryChanged(*this, player);
+		ClampOffer(*this, player);
 		return true;
 	}
 
@@ -99,13 +92,8 @@ namespace SceneManagement {
 			item.activator = count - taken;
 		}
 
-		InventoryChanged(*this, player);
+		ClampOffer(*this, player);
 		return taken;
-	}
-
-	bool Scene::IsDroppedItem(const InteractableObject& object) const
-	{
-		return object.interactType == INTERACT_ITEM && !std::binary_search(pickups.begin(), pickups.end(), object.id);
 	}
 
 	InteractableObject* Scene::DropItem(int slot, int item, int count)
@@ -120,7 +108,7 @@ namespace SceneManagement {
 		if (laid == nullptr) { return nullptr; }
 
 		player->inventory.Remove(item, count);
-		InventoryChanged(*this, *player);
+		ClampOffer(*this, *player);
 		std::cout << "[Items] Slot " << slot << " dropped " << count << " " << Sim::ItemName(item) << " (" << laid->id << ")\n";
 		return laid;
 	}
@@ -129,7 +117,7 @@ namespace SceneManagement {
 	{
 		int dropped = 0;
 		gameMap.ForEachInteractable([&](const InteractableObject& object) {
-			if (IsDroppedItem(object) && !object.pendingDestroy) { ++dropped; }
+			if (object.dropped && !object.pendingDestroy) { ++dropped; }
 		});
 		return dropped;
 	}
@@ -144,10 +132,9 @@ namespace SceneManagement {
 		}
 
 		// On the floor, kDropDistance from the player along `direction`
-		const float scale = Sim::IsArtifact(item) ? kDroppedArtifactScale : kDropScale;
 		Vector3 at = Vector3Add(player.getPosition(), Vector3Scale(direction, kDropDistance));
-		at.y = player.rigidBody3D.broadPhaseBox.min.y + scale * 0.5f;
-		return gameMap.SpawnInteractable(MakeDroppedItem(item, count, at));
+		at.y = player.rigidBody3D.broadPhaseBox.min.y + InteractableObject::DroppedItemScale(item) * 0.5f;
+		return gameMap.SpawnInteractable(InteractableObject::MakeDroppedItem(item, count, at));
 	}
 
 	int Scene::DropEverything(int slot)
@@ -168,55 +155,37 @@ namespace SceneManagement {
 			else { std::cerr << "[Items] Slot " << slot << " left; " << stacks[i].count << " " << Sim::ItemName(stacks[i].item) << " didn't fit in the world and are lost\n"; }
 		}
 
-		player->inventory.Clear();
-		player->openChest = -1;
-		CancelTrade(slot);
-		InventoryChanged(*this, *player);
+		ClearItems(slot);
 		if (laid > 0) { std::cout << "[Items] Slot " << slot << " left and dropped " << laid << " stack(s)\n"; }
 		return laid;
 	}
 
-	InteractableObject Scene::MakeDroppedItem(int item, int count, Vector3 at)
+	void Scene::ClearItems(int slot)
 	{
-		const Sim::ItemDef& def = Sim::GetItemDef(item);
-		const float scale = Sim::IsArtifact(item) ? kDroppedArtifactScale : kDropScale;
+		Player* player = PlayerInSlot(slot);
+		if (player == nullptr) { return; }
 
-		InteractableObject prototype(INTERACT_ITEM, item, count);
-		prototype.name = def.name;
-		prototype.modelName = def.model;
-		prototype.defaultColor = Color{ def.r, def.g, def.b, 255 };
-		prototype.isDestructible = false;
-		prototype.rigidBody3D.scale = Vector3{ scale, scale, scale };
-		prototype.rigidBody3D.lockTranslation = true; // lies where it was dropped, like a placed pickup
-		prototype.rigidBody3D.lockAngularVelocity = true;
-		prototype.rigidBody3D.SetGravity(0.0f, 0.0f, 0.0f);
-		prototype.rigidBody3D.Teleport(at);
-		return prototype;
+		CancelTrade(slot);
+		player->trade.Clear();
+		player->inventory.Clear();
+		player->openChest = -1;
 	}
 
 	int Scene::ChestIndexOf(std::uint64_t chestId)
 	{
-		auto find = [&]() -> int {
-			const auto it = std::lower_bound(chests.begin(), chests.end(), chestId);
-			return (it != chests.end() && *it == chestId) ? static_cast<int>(it - chests.begin()) : -1;
-		};
-		int index = find();
-		if (index >= 0) { return index; }
-
-		// Placed since the World save loaded (the World Editor): the list follows the map
-		chests.clear();
-		gameMap.ForEachInteractable([&](const InteractableObject& object) {
-			if (object.interactType == INTERACT_CHEST) { chests.push_back(object.id); }
-		});
-		std::sort(chests.begin(), chests.end());
-		if (static_cast<int>(chests.size()) > Net::kMaxChests) { chests.resize(static_cast<std::size_t>(Net::kMaxChests)); }
-		return find();
+		int index = chests.IndexOf(chestId);
+		if (index < 0)
+		{
+			chests.Build(gameMap);
+			index = chests.IndexOf(chestId);
+		}
+		return index;
 	}
 
 	InteractableObject* Scene::ChestAt(int index)
 	{
-		if (index < 0 || index >= static_cast<int>(chests.size())) { return nullptr; }
-		InteractableObject* chest = gameMap.FindInteractable(chests[static_cast<std::size_t>(index)]);
+		if (!chests.IsValidIndex(index)) { return nullptr; }
+		InteractableObject* chest = gameMap.FindInteractable(chests.IdAt(index));
 		return (chest != nullptr && chest->interactType == INTERACT_CHEST) ? chest : nullptr;
 	}
 
@@ -247,30 +216,22 @@ namespace SceneManagement {
 	int Scene::PutInChest(int slot, int item, int count)
 	{
 		Player* player = PlayerInSlot(slot);
-		if (player == nullptr || !Sim::IsValidItem(item) || count <= 0) { return 0; }
-		InteractableObject* chest = ChestAt(player->openChest);
+		InteractableObject* chest = player != nullptr ? ChestAt(player->openChest) : nullptr;
 		if (chest == nullptr) { return 0; }
 
-		const int moved = chest->items.RoomFor(item, std::min(count, player->inventory.Count(item)));
-		if (moved <= 0) { return 0; }
-		player->inventory.Remove(item, moved);
-		chest->items.Add(item, moved);
-		InventoryChanged(*this, *player);
+		const int moved = Sim::Transfer(player->inventory, chest->items, item, count);
+		ClampOffer(*this, *player);
 		return moved;
 	}
 
 	int Scene::TakeFromChest(int slot, int item, int count)
 	{
 		Player* player = PlayerInSlot(slot);
-		if (player == nullptr || !Sim::IsValidItem(item) || count <= 0) { return 0; }
-		InteractableObject* chest = ChestAt(player->openChest);
+		InteractableObject* chest = player != nullptr ? ChestAt(player->openChest) : nullptr;
 		if (chest == nullptr) { return 0; }
 
-		const int moved = player->inventory.RoomFor(item, std::min(count, chest->items.Count(item)));
-		if (moved <= 0) { return 0; }
-		chest->items.Remove(item, moved);
-		player->inventory.Add(item, moved);
-		InventoryChanged(*this, *player);
+		const int moved = Sim::Transfer(chest->items, player->inventory, item, count);
+		ClampOffer(*this, *player);
 		return moved;
 	}
 
@@ -280,6 +241,21 @@ namespace SceneManagement {
 		if (player == nullptr) { return false; }
 		const Player* partner = PlayerInSlot(player->trade.partner);
 		return partner != nullptr && partner->trade.partner == slot;
+	}
+
+	bool Scene::TradeAskWaiting(int asker, int asked) const
+	{
+		const Player* player = PlayerInSlot(asker);
+		return asker != asked && player != nullptr && player->trade.partner == asked && !TradeOpen(asker);
+	}
+
+	int Scene::TradeAskFrom(int slot) const
+	{
+		for (int other = 0; other < Sim::kMaxPlayers; ++other)
+		{
+			if (TradeAskWaiting(other, slot)) { return other; }
+		}
+		return -1;
 	}
 
 	bool Scene::AskTrade(int slot, int partnerSlot)
@@ -346,16 +322,8 @@ namespace SceneManagement {
 		player.trade.accepted = true;
 		if (!partner.trade.accepted) { return false; }
 
-		// Both accepted: the swap is checked whole on copies, then committed whole
-		Sim::Inventory mine = player.inventory;
-		Sim::Inventory theirs = partner.inventory;
-		bool fits = true;
-		for (const Sim::ItemStack& stack : player.trade.offer) { fits = fits && mine.Remove(stack.item, stack.count) == stack.count; }
-		for (const Sim::ItemStack& stack : partner.trade.offer) { fits = fits && theirs.Remove(stack.item, stack.count) == stack.count; }
-		for (const Sim::ItemStack& stack : partner.trade.offer) { fits = fits && mine.Add(stack.item, stack.count) == 0; }
-		for (const Sim::ItemStack& stack : player.trade.offer) { fits = fits && theirs.Add(stack.item, stack.count) == 0; }
-
-		if (!fits)
+		// Both accepted: the offers change hands whole, or not at all
+		if (!Sim::TrySwap(player.inventory, player.trade.offer, partner.inventory, partner.trade.offer))
 		{
 			std::cout << "[Trade] Slots " << slot << " and " << partnerSlot << " can't swap: an offer is missing or an inventory is full\n";
 			player.trade.accepted = false;
@@ -363,12 +331,8 @@ namespace SceneManagement {
 			return false;
 		}
 
-		player.inventory = mine;
-		partner.inventory = theirs;
 		player.trade.Clear();
 		partner.trade.Clear();
-		InventoryChanged(*this, player);
-		InventoryChanged(*this, partner);
 		std::cout << "[Trade] Slots " << slot << " and " << partnerSlot << " traded\n";
 		return true;
 	}

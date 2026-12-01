@@ -49,29 +49,23 @@ struct Player : Entity
 	// The Chest this player has open, by its place in Scene::chests, or -1
 	int openChest = -1;
 
-	// The artifact this player holds in front of them: the model of the highest
-	// Artifact Item in the inventory (SyncArtifactFromInventory). Owned by value:
+	// The tier of the highest Artifact Item in the inventory, or -1 with none.
+	// The only truth for the artifact: which MiniGames it unlocks, and which
+	// model is held.
+	int ArtifactTier() const;
+
+	// The artifact this player holds in front of them, the model of
+	// ArtifactTier()'s Artifact, kept in step by UpdateArtifact. Owned by value:
 	// it is not a world object (no id, not saved, never collides), so it never
 	// enters the GameMap. Dropped, the Item is a world object of its own.
 	std::optional<GameObject> artifact;
 
+	// The MiniGame the artifact is set to, -1..ArtifactTier(); 0 with none
 	int artifactMode = 0;
-	int artifactUnlocked = -1;
 
-	// Carries the artifact at this tier (its model is that tier's), making it if
-	// the player has none. A joined client calls it with the tier the server's
-	// Snapshot says.
-	void HoldArtifact(int tier);
-
-	// No artifact held, no tier, mode back to 0. The inventory is left as it is.
-	void ClearArtifact();
-
-	// Holds the artifact of the highest Artifact Item in the inventory, or none.
-	// The server calls it whenever the inventory changes.
-	void SyncArtifactFromInventory();
-
-	// Holds the carried artifact in front of the eye and to the left, and runs
-	// its body for `deltaTime`. Nothing without an artifact.
+	// Keeps the held artifact in step with ArtifactTier() (made, remodelled or
+	// put away) and artifactMode inside it, then holds it in front of the eye
+	// and to the left and runs its body for `deltaTime`
 	void UpdateArtifact(SceneManagement::Scene& scene, float deltaTime);
 
 	// Status
@@ -83,10 +77,11 @@ struct Player : Entity
 	float footstepTimer = 0.0f;
 
 	// Where the player looks, in radians. Turned only by the commands a tick
-	// applies; yaw 0 looks down +Z, and pitch stays within +/- kPitchLimit.
+	// applies (Sim::TurnLook); yaw 0 looks down +Z, and pitch stays within
+	// +/- kPitchLimit.
 	float lookYaw = 0.0f;
 	float lookPitch = 0.0f;
-	static constexpr float kPitchLimit = 1.5f;
+	static constexpr float kPitchLimit = Sim::kPitchLimit;
 
 	// The player's own flashlight, switched by BUTTON_FLASHLIGHT. Lighting draws
 	// the local player's; a Snapshot carries every player's.
@@ -119,6 +114,9 @@ struct Player : Entity
 private:
 	int defaultInteractRange = 5;
 	int extendedInteractRange = 10;
+
+	// The tier `artifact`'s model shows (UpdateArtifact)
+	int heldArtifactTier = -1;
 };
 
 #endif

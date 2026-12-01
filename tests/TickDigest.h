@@ -118,7 +118,7 @@ namespace TickDigest {
 			Detail::HashBool(h, p.isCrouching);
 			Detail::HashBool(h, p.isSprinting);
 			Detail::HashBool(h, p.flashlightOn);
-			h.I32(static_cast<std::int32_t>(p.artifactUnlocked));
+			h.I32(static_cast<std::int32_t>(p.ArtifactTier()));
 		});
 
 		// 3. Every world object from all three pools, sorted by id

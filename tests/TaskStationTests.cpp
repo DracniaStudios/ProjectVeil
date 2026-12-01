@@ -51,7 +51,7 @@ static SceneManagement::Scene* MakeScene()
 	scene->AddPlayer(0);
 	// Everything unlocked, so ActivateMiniGame never bails at the unlock gate
 	// and these cases are about station state rather than progression.
-	scene->PlayerInSlot(0)->artifactUnlocked = MINI_GAME_RO_SHAM_BOO_ID;
+	scene->PlayerInSlot(0)->inventory.Add(Sim::ArtifactItemForTier(MINI_GAME_RO_SHAM_BOO_ID), 1);
 	return scene;
 }
 

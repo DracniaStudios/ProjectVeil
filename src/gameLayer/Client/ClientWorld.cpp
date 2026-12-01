@@ -38,27 +38,6 @@ namespace Client {
 			return found;
 		}
 
-		// One command's turn, the way Player::ApplyLook takes it (rule P-6)
-		constexpr float kHalfTurn = 3.14159265358979323846f;
-		float ClampDelta(float delta) { return std::isfinite(delta) ? std::clamp(delta, -kHalfTurn, kHalfTurn) : 0.0f; }
-		void TurnLook(float& yaw, float& pitch, float yawDelta, float pitchDelta)
-		{
-			yaw = std::remainder(yaw + ClampDelta(yawDelta), 2.0f * kHalfTurn);
-			pitch = std::clamp(pitch + ClampDelta(pitchDelta), -Player::kPitchLimit, Player::kPitchLimit);
-		}
-
-		// The artifact is the server's: held or not, its tier and its mode, as the
-		// newest Snapshot says
-		void ApplyArtifact(Player& player, const Net::SnapshotPlayer& state)
-		{
-			if (!state.hasArtifact)
-			{
-				if (player.artifact || player.artifactUnlocked != -1) { player.ClearArtifact(); }
-				return;
-			}
-			if (!player.artifact || player.artifactUnlocked != state.artifactTier) { player.HoldArtifact(state.artifactTier); }
-			player.artifactMode = state.artifactMode;
-		}
 	}
 
 	const char* ConnectionStateName(ConnectionState state)
@@ -106,7 +85,7 @@ namespace Client {
 		// angles from the same deltas, and its Snapshots correct any it never applied
 		if (remote)
 		{
-			TurnLook(predictedYaw, predictedPitch, command.yawDelta, command.pitchDelta);
+			Sim::TurnLook(predictedYaw, predictedPitch, command.yawDelta, command.pitchDelta);
 			unackedLook.push_back({ command.sequence, command.yawDelta, command.pitchDelta });
 			while (unackedLook.size() > kMaxUnackedLook) { unackedLook.pop_front(); }
 		}
@@ -284,7 +263,7 @@ namespace Client {
 
 		predictedYaw = serverYaw;
 		predictedPitch = serverPitch;
-		for (const LookStep& step : unackedLook) { TurnLook(predictedYaw, predictedPitch, step.yawDelta, step.pitchDelta); }
+		for (const LookStep& step : unackedLook) { Sim::TurnLook(predictedYaw, predictedPitch, step.yawDelta, step.pitchDelta); }
 	}
 
 	void ClientWorld::OnSnapshot(SceneManagement::Scene* scene, const Net::SnapshotMsg& snapshot)
@@ -410,8 +389,9 @@ namespace Client {
 			}
 			player->camera.position = player->EyePosition();
 
-			// Held where the server holds it, once the look is placed
-			ApplyArtifact(*player, latest);
+			// Held where the server holds it, once the look is placed: the mode is
+			// the Snapshot's, the artifact the inventory's (ApplyItemState)
+			player->artifactMode = latest.artifactMode;
 			player->UpdateArtifact(scene, frameDelta);
 		}
 
@@ -451,30 +431,6 @@ namespace Client {
 
 		// A player the last ItemState named may only exist now
 		if (itemStatePending) { ApplyItemState(scene); }
-
-		// Pickups: hidden while the server's world no longer has one, shown again
-		// when a Full wipe brings it back. Only ones this client hid are shown
-		// again, so nothing else that disables a pickup is undone.
-		if (pickupHidden.size() != scene.pickups.size()) { pickupHidden.assign(scene.pickups.size(), false); }
-		const int pickups = std::min(newest.snapshot.pickupCount, static_cast<int>(scene.pickups.size()));
-		for (int i = 0; i < pickups; ++i)
-		{
-			InteractableObject* pickup = scene.gameMap.FindInteractable(scene.pickups[static_cast<std::size_t>(i)]);
-			if (pickup == nullptr) { continue; }
-			const bool taken = newest.snapshot.pickupTaken[static_cast<std::size_t>(i)];
-			if (taken && !pickupHidden[static_cast<std::size_t>(i)])
-			{
-				pickup->onDisable();
-				pickup->isInteractable = false;
-				pickupHidden[static_cast<std::size_t>(i)] = true;
-			}
-			else if (!taken && pickupHidden[static_cast<std::size_t>(i)])
-			{
-				pickup->onEnable();
-				pickup->isInteractable = true;
-				pickupHidden[static_cast<std::size_t>(i)] = false;
-			}
-		}
 	}
 
 	void ClientWorld::ApplyItemState(SceneManagement::Scene& scene)
@@ -505,21 +461,61 @@ namespace Client {
 			if (InteractableObject* chest = scene.ChestAt(i)) { chest->items.SetStacks(toVector(itemState.chests[static_cast<std::size_t>(i)])); }
 		}
 
-		// Dropped Items: laid under the server's id, moved or changed in place, and
-		// taken away once the server's world no longer has them
-		std::vector<std::uint64_t> listed;
+		// Pickups in the world, the World save's and the dropped. A World save
+		// pickup the server no longer lists is hidden, and shown again when a Full
+		// wipe brings it back; only ones this client hid are shown again, so
+		// nothing else that disables a pickup is undone. A dropped Item no longer
+		// listed is taken away.
+		const auto listedPickup = [&](std::uint64_t id) -> const Net::ItemStatePickup* {
+			for (int i = 0; i < itemState.pickupCount; ++i) { if (itemState.pickups[static_cast<std::size_t>(i)].id == id) { return &itemState.pickups[static_cast<std::size_t>(i)]; } }
+			return nullptr;
+		};
+		const auto listedDrop = [&](std::uint64_t id) {
+			for (int i = 0; i < itemState.dropCount; ++i) { if (itemState.drops[static_cast<std::size_t>(i)].id == id) { return true; } }
+			return false;
+		};
+
+		bool removed = false;
+		scene.gameMap.ForEachInteractable([&](InteractableObject& object) {
+			if (!object.IsPickup()) { return; }
+			if (object.dropped)
+			{
+				if (!listedDrop(object.id)) { object.Destroy(); removed = true; }
+				return;
+			}
+
+			const auto hidden = std::find(hiddenPickups.begin(), hiddenPickups.end(), object.id);
+			if (const Net::ItemStatePickup* listed = listedPickup(object.id))
+			{
+				if (object.interactType == INTERACT_ITEM && std::clamp(object.ItemCount(), 1, Sim::kMaxStackSize) != listed->count) { object.activator = listed->count; }
+				if (hidden != hiddenPickups.end())
+				{
+					object.onEnable();
+					object.isInteractable = true;
+					hiddenPickups.erase(hidden);
+				}
+			}
+			else if (hidden == hiddenPickups.end())
+			{
+				object.onDisable();
+				object.isInteractable = false;
+				hiddenPickups.push_back(object.id);
+			}
+		});
+		if (removed) { scene.gameMap.SweepDestroyed(&scene); }
+
+		// Dropped Items: laid under the server's id, or moved and changed in place
 		for (int i = 0; i < itemState.dropCount; ++i)
 		{
 			const Net::ItemStateDrop& drop = itemState.drops[static_cast<std::size_t>(i)];
 			const Vector3 at = { drop.x, drop.y, drop.z };
-			listed.push_back(drop.id);
 
 			InteractableObject* laid = scene.gameMap.FindInteractable(drop.id);
-			if (laid != nullptr && !scene.IsDroppedItem(*laid)) { continue; } // this World save's own object: never touched
+			if (laid != nullptr && !laid->dropped) { continue; } // this World save's own object: never touched
 			if (laid != nullptr && laid->ItemId() != drop.item) { laid->Destroy(); scene.gameMap.SweepDestroyed(&scene); laid = nullptr; }
 			if (laid == nullptr)
 			{
-				InteractableObject made = SceneManagement::Scene::MakeDroppedItem(drop.item, drop.count, at);
+				InteractableObject made = InteractableObject::MakeDroppedItem(drop.item, drop.count, at);
 				made.id = drop.id;
 				made.type = OBJECT_INTERACTABLE;
 				laid = scene.gameMap.RestoreInteractable(std::make_unique<InteractableObject>(std::move(made)));
@@ -528,13 +524,5 @@ namespace Client {
 			laid->activator = drop.count;
 			if (Vector3Distance(laid->getPosition(), at) > 0.001f) { laid->rigidBody3D.Teleport(at); }
 		}
-
-		bool removed = false;
-		scene.gameMap.ForEachInteractable([&](InteractableObject& object) {
-			if (!scene.IsDroppedItem(object) || std::find(listed.begin(), listed.end(), object.id) != listed.end()) { return; }
-			object.Destroy();
-			removed = true;
-		});
-		if (removed) { scene.gameMap.SweepDestroyed(&scene); }
 	}
 }

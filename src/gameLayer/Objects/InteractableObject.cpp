@@ -3,6 +3,7 @@
 #include <Scene.h>
 #include <gameMap.h>
 #include <Player.h>
+#include <Save/ItemStacksJson.h>
 #include <sim/Presentation.h>
 
 
@@ -50,7 +51,7 @@ bool InteractableObject::IsExitUnlocked(const GameMap& gameMap) const
 // The Artifact is an Item: an Unlock pickup hands the player the Artifact of
 // its tier, in place of a lower one they carry. The tier only goes up, and
 // stays within the MiniGames there are. A joined client is told by the
-// server's Snapshot and item state (ClientWorld).
+// server's item state (ClientWorld).
 void Unlock(SceneManagement::Scene& scene, InteractableObject* interactable, Player& by)
 {
 	std::cout << "[InteractableObject] Unlocking MiniGame: " << interactable->variation << "\n";
@@ -61,6 +62,30 @@ void Unlock(SceneManagement::Scene& scene, InteractableObject* interactable, Pla
 	// Removed at the end of the frame by GameMap::SweepDestroyed, not here: this
 	// runs inside the station's own onInteract
 	interactable->Destroy();
+}
+
+float InteractableObject::DroppedItemScale(int item)
+{
+	return Sim::IsArtifact(item) ? 0.75f : 0.5f;
+}
+
+InteractableObject InteractableObject::MakeDroppedItem(int item, int count, Vector3 at)
+{
+	const Sim::ItemDef& def = Sim::GetItemDef(item);
+	const float scale = DroppedItemScale(item);
+
+	InteractableObject prototype(INTERACT_ITEM, item, count);
+	prototype.dropped = true;
+	prototype.name = def.name;
+	prototype.modelName = def.model;
+	prototype.defaultColor = Color{ def.r, def.g, def.b, 255 };
+	prototype.isDestructible = false;
+	prototype.rigidBody3D.scale = Vector3{ scale, scale, scale };
+	prototype.rigidBody3D.lockTranslation = true; // lies where it was dropped, like a placed pickup
+	prototype.rigidBody3D.lockAngularVelocity = true;
+	prototype.rigidBody3D.SetGravity(0.0f, 0.0f, 0.0f);
+	prototype.rigidBody3D.Teleport(at);
+	return prototype;
 }
 
 InteractableObject::InteractableObject(const InteractionType interact, int value)
@@ -104,12 +129,7 @@ Json InteractableObject::formatToJson()
 	j["IsInteractable"] = isInteractable;
 	j["IsCompleted"] = isCompleted;
 	j["MinimumSeconds"] = minimumSeconds;
-	if (interactType == INTERACT_CHEST)
-	{
-		Json stacks = Json::array();
-		for (const Sim::ItemStack& stack : items.Stacks()) { stacks.push_back({ { "Item", stack.item }, { "Count", stack.count } }); }
-		j["Items"] = stacks;
-	}
+	if (interactType == INTERACT_CHEST) { j["Items"] = SaveSystem::StacksToJson(items.Stacks()); }
 	// isRunningMiniGame is deliberately not persisted: it means "occupied right
 	// now", and a save reloaded later has nobody standing at the station.
 	return j;
@@ -136,16 +156,7 @@ bool InteractableObject::loadFromJson(Json& j)
 	}
 
 	// A Chest's contents, with anything this build doesn't know dropped
-	std::vector<Sim::ItemStack> stacks;
-	if (interactType == INTERACT_CHEST && j.contains("Items") && j["Items"].is_array())
-	{
-		for (const Json& stack : j["Items"])
-		{
-			if (!stack.is_object()) { continue; }
-			stacks.push_back({ stack.value("Item", -1), stack.value("Count", 0) });
-		}
-	}
-	items.SetStacks(stacks);
+	items.SetStacks(interactType == INTERACT_CHEST && j.contains("Items") ? SaveSystem::StacksFromJson(j["Items"]) : std::vector<Sim::ItemStack>{});
 
 	isInteractable = true;
 	isCompleted = j.value("IsCompleted", false);
